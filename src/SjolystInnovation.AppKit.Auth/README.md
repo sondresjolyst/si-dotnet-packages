@@ -944,7 +944,7 @@ and the locale of its consent rows and keeps the rows.
 - After a requirement takes effect at once, another instance may let a pending user through for up to
   70 seconds. That is 10 seconds of requirement cache plus `UserCheckCacheDuration`. Marking a
   requirement clears the cache of the instance that did it.
-- After a verification or a password reset, another instance may accept an older token for up to
+- After a verification, a password change, or a password reset, another instance may accept an older token for up to
   `UserCheckCacheDuration`.
 - Someone who types an address can use up that mailbox's sign-up emails for a day. The password reset
   still works.
