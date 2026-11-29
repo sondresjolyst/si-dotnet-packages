@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -123,6 +124,8 @@ internal static class AccountHandlers<TUser>
 
         // A new password ends every session, the caller's included, so a session that someone took over cannot continue.
         var sessions = await Get<IRefreshTokenService>(http).RevokeAllForUserAsync(user!.Id, http.RequestAborted);
+        // Drop the user from the bearer check cache, so the earlier access tokens stop working at once on this instance.
+        http.RequestServices.GetService<IMemoryCache>()?.Remove(IdentityAndBearerExtensions.UserCheckKey(user.Id));
         AccountEndpointsExtensions.Log.PasswordChanged(logger, user.Id, sessions);
         return TypedResults.Ok(new MessageResponse("Password changed."));
     }
