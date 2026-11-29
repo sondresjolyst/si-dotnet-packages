@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.0...SjolystInnovation.AppKit.Pdf-v2.0.1) (2026-11-29)
+
+
+### Dependencies
+
+* **nuget:** update PuppeteerSharp from 25.17.1 to 25.18.1 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+* **nuget:** update SkiaSharp from 4.156.1 to 4.157.0 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+* **nuget:** update SkiaSharp.NativeAssets.Linux.NoDependencies from 4.156.1 to 4.157.0 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+
 ## [2.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v1.1.2...SjolystInnovation.AppKit.Pdf-v2.0.0) (2026-11-22)
 
 
