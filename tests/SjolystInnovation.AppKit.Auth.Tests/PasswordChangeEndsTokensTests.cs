@@ -26,11 +26,22 @@ public sealed class PasswordChangeEndsTokensTests : IAsyncDisposable
         public Task SendRemovalReminderAsync(IdentityTestUser user, string code, DateTime removalAt, string? locale, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
+    private sealed class RevokeThatFails(IRefreshTokenService inner, PasswordChangeEndsTokensTests test) : IRefreshTokenService
+    {
+        public Task<string> IssueAsync(string userId, CancellationToken cancellationToken = default) => inner.IssueAsync(userId, cancellationToken);
+        public Task<RotationResult> RotateAsync(string userId, string rawToken, CancellationToken cancellationToken = default) => inner.RotateAsync(userId, rawToken, cancellationToken);
+        public Task<bool> RevokeAsync(string rawToken, CancellationToken cancellationToken = default) => inner.RevokeAsync(rawToken, cancellationToken);
+
+        public Task<int> RevokeAllForUserAsync(string userId, CancellationToken cancellationToken = default) =>
+            test._failRevoke ? throw new InvalidOperationException("revoke failed") : inner.RevokeAllForUserAsync(userId, cancellationToken);
+    }
+
     private const string Key = "password-change-test-signing-key-0123456789abcdef";
     private const string Password = "Password1";
     private const string NewPassword = "NewPassword2";
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private bool _failRevoke;
     private IHost _host = default!;
     private HttpClient _client = default!;
 
@@ -59,6 +70,7 @@ public sealed class PasswordChangeEndsTokensTests : IAsyncDisposable
                     s.AddDbContext<RegistrationTestDbContext>(o => o.UseSqlite(_connection));
                     s.AddAppKitIdentity<IdentityTestUser, RegistrationTestDbContext>();
                     s.AddAppKitAuth<RegistrationTestDbContext>(context.Configuration.GetSection("Jwt"));
+                    s.AddScoped<IRefreshTokenService>(sp => new RevokeThatFails(ActivatorUtilities.CreateInstance<RefreshTokenService<RegistrationTestDbContext>>(sp), this));
                     s.AddAppKitJwtBearer<IdentityTestUser>(u => !u.IsDeleted);
                     s.AddAppKitAccounts<IdentityTestUser, RegistrationTestDbContext>();
                     s.AddAppKitSelfRegistration<IdentityTestUser, RegistrationTestDbContext>(o =>
@@ -128,5 +140,25 @@ public sealed class PasswordChangeEndsTokensTests : IAsyncDisposable
         Assert.False(cache.TryGetValue(IdentityAndBearerExtensions.UserCheckKey("u1"), out _));
         Assert.Equal(HttpStatusCode.Unauthorized, await MeAsync(before));
         Assert.Equal(HttpStatusCode.OK, await MeAsync(await LoginAsync("u1", NewPassword)));
+    }
+
+    [Fact]
+    public async Task A_password_change_whose_session_ending_fails_still_drops_the_user_check_from_the_cache()
+    {
+        await StartAsync();
+        await SeedAsync("u1");
+        var before = await LoginAsync("u1", Password);
+        Assert.Equal(HttpStatusCode.OK, await MeAsync(before));
+        var cache = _host.Services.GetRequiredService<IMemoryCache>();
+        Assert.True(cache.TryGetValue(IdentityAndBearerExtensions.UserCheckKey("u1"), out _));
+        _failRevoke = true;
+
+        var request = new HttpRequestMessage(HttpMethod.Put, "/api/users/u1/password") { Content = JsonContent.Create(new { currentPassword = Password, newPassword = NewPassword }) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", before);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _client.SendAsync(request));
+
+        Assert.False(cache.TryGetValue(IdentityAndBearerExtensions.UserCheckKey("u1"), out _));
+        _failRevoke = false;
+        Assert.Equal(HttpStatusCode.Unauthorized, await MeAsync(before));
     }
 }
