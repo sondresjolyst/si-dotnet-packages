@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.0...SjolystInnovation.AppKit.Storage.Images-v2.0.1) (2026-12-06)
+
+
+### Dependencies
+
+* **nuget:** update PuppeteerSharp from 25.17.1 to 25.18.1 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+* **nuget:** update SkiaSharp from 4.156.1 to 4.157.0 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+* **nuget:** update SkiaSharp from 4.157.0 to 4.158.0 ([7065d70](https://github.com/sondresjolyst/si-dotnet-packages/commit/7065d70e26e2eb0d07c11fbcce731925b1aa58a5))
+* **nuget:** update SkiaSharp.NativeAssets.Linux.NoDependencies from 4.156.1 to 4.157.0 ([3d1ede5](https://github.com/sondresjolyst/si-dotnet-packages/commit/3d1ede51134da1a2e33f7885521928135de54d16))
+* **nuget:** update SkiaSharp.NativeAssets.Linux.NoDependencies from 4.157.0 to 4.158.0 ([7065d70](https://github.com/sondresjolyst/si-dotnet-packages/commit/7065d70e26e2eb0d07c11fbcce731925b1aa58a5))
+
 ## [2.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v1.0.3...SjolystInnovation.AppKit.Storage.Images-v2.0.0) (2026-11-22)
 
 
