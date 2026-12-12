@@ -189,6 +189,9 @@ package's own endpoints use them too.
 | `GetUserId()` | The `ClaimTypes.NameIdentifier` claim, or the `sub` claim when the first is missing. Null when the user has neither. |
 | `IsCaller(userId)` | Whether the user's ID equals `userId`, compared ordinally. False when the user has no ID. |
 | `IsInAnyRole(roles)` | Whether the user holds at least one of `roles`. Role names are case sensitive. |
+| `IsEmailVerified()` | Whether the user has confirmed the email address. False for a user the bearer check did not see. |
+| `GetPendingConsents()` | The documents the user must accept again, each with the current version. Empty when nothing is pending, and also when the check did not run. |
+| `HasCheckedPendingConsents()` | Whether the bearer check worked out the pending documents for this request. Only then does an empty `GetPendingConsents()` mean nothing is pending. |
 
 ```csharp
 app.MapGet("/orders/{userId}", (string userId, ClaimsPrincipal user) =>

@@ -50,8 +50,6 @@ public static class AppKitClaims
     // Says that the bearer check worked out the pending documents for this request, so an empty list means nothing is pending.
     internal const string PendingCheckedClaim = "appkit:pending_checked";
 
-    internal static bool HasPendingFact(this ClaimsPrincipal principal) => principal.HasClaim(PendingCheckedClaim, "true");
-
     private static readonly JsonSerializerOptions PendingJson = new(JsonSerializerDefaults.Web);
 
     internal static string PendingToClaim(PendingConsent pending) => JsonSerializer.Serialize(pending, PendingJson);
@@ -68,6 +66,19 @@ public static class AppKitClaims
     {
         ArgumentNullException.ThrowIfNull(principal);
         return principal.HasClaim(EmailVerifiedClaim, "true");
+    }
+
+    /// <summary>
+    /// Checks whether the bearer check worked out the pending documents for this request. Only then does an empty
+    /// <see cref="GetPendingConsents"/> mean that nothing is pending. For a principal the check did not see, the
+    /// answer is false.
+    /// </summary>
+    /// <param name="principal">The signed-in user.</param>
+    /// <returns>True when the pending documents were checked for this request.</returns>
+    public static bool HasCheckedPendingConsents(this ClaimsPrincipal principal)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        return principal.HasClaim(PendingCheckedClaim, "true");
     }
 
     /// <summary>
