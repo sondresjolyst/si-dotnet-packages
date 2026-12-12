@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using SjolystInnovation.AppKit.Tests;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Vipps.Tests;
@@ -111,11 +112,17 @@ public class VippsWebhookRegistrationServiceTests
         public VippsWebhookRegistrationService<WebhookDbContext> Service { get; }
         public VippsWebhookSecretCache Cache { get; }
 
-        public Harness(bool live, bool test, Action<VippsWebhookOptions>? configure = null)
+        public Harness(bool live, bool test, Action<VippsWebhookOptions>? configure = null, string? postgres = null)
         {
             _connection.Open();
             var services = new ServiceCollection();
-            services.AddDbContext<WebhookDbContext>(o => o.UseSqlite(_connection));
+            services.AddDbContext<WebhookDbContext>(o =>
+            {
+                if (postgres is null)
+                    o.UseSqlite(_connection);
+                else
+                    o.UseNpgsql(postgres, n => n.EnableRetryOnFailure());
+            });
             services.AddSingleton<IVippsClient>(Vipps);
             services.AddSingleton<IVippsWebhookRegistrationStore>(Store);
             services.AddSingleton<IVippsWebhookSecretProtector, PrefixProtector>();
@@ -149,6 +156,17 @@ public class VippsWebhookRegistrationServiceTests
     }
 
     private static VippsWebhook Hook(string id, string url) => new() { Id = id, Url = url };
+
+    [Fact]
+    public async Task WithTheAdvisoryLockAndARetryingExecutionStrategy_RegistersEverySlot()
+    {
+        await using var database = await PostgresDb.CreateAsync();
+        using var h = new Harness(live: true, test: false, o => o.AdvisoryLockKey = 7300114, database.ConnectionString);
+
+        await h.RunAsync();
+
+        Assert.Equal([ShopUrl, SubscriptionUrl], h.Vipps.Registered.Select(r => r.Url));
+    }
 
     [Fact]
     public async Task NothingStored_RegistersEverySlotInEachConfiguredEnvironment()
