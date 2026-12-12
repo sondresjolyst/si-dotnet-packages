@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using SjolystInnovation.AppKit.Tests;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Auth.Tests;
@@ -11,14 +12,13 @@ namespace SjolystInnovation.AppKit.Auth.Tests;
 /// <summary>Runs a seed helper in two replicas at the same moment against one empty PostgreSQL database.</summary>
 public sealed class SeedReplicaTests
 {
-    // Each round is a new empty database, so the replicas meet the empty tables again and again.
     private const int Rounds = 8;
     private const string Email = "first@example.invalid";
 
-    private static ServiceProvider Replica(string connectionString, FakeLogCollector logs)
+    private static ServiceProvider Replica(string connectionString, FakeLogCollector logs, bool retry = false)
     {
         var services = new ServiceCollection().AddLogging(b => b.AddProvider(new FakeLoggerProvider(logs)));
-        services.AddDbContext<IdentityTestDbContext>(o => o.UseNpgsql(connectionString));
+        services.AddDbContext<IdentityTestDbContext>(o => o.UseNpgsql(connectionString, n => { if (retry) n.EnableRetryOnFailure(); }));
         services.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
         services.AddAppKitAccounts<IdentityTestUser, IdentityTestDbContext>();
         return services.BuildServiceProvider();
@@ -64,6 +64,20 @@ public sealed class SeedReplicaTests
             var names = await scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>().Roles.Select(r => r.Name!).OrderBy(n => n).ToListAsync();
             Assert.Equal(["Admin", "Billing", "Editor", "Support", "Viewer"], names);
         }
+    }
+
+    [Fact]
+    public async Task Seeding_works_with_a_retrying_execution_strategy()
+    {
+        await using var database = await PostgresDb.CreateAsync();
+        await using var replica = Replica(database.ConnectionString, new FakeLogCollector(), retry: true);
+        using (var scope = replica.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IdentityTestDbContext>().Database.EnsureCreatedAsync();
+
+        await replica.SeedAppKitRolesAsync(["Admin"]);
+
+        using var read = replica.CreateScope();
+        Assert.True(await read.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>().RoleExistsAsync("Admin"));
     }
 
     [Fact]

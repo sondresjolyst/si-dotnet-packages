@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
@@ -112,7 +113,6 @@ public static class LegalPagesExtensions
 {
     private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
 
-    // The advisory lock that replicas starting together take around the seed.
     private const long SeedLockKey = 0x4150_504B_4954_0201;
 
     /// <summary>
@@ -178,8 +178,7 @@ public static class LegalPagesExtensions
     /// Writes the starting text for every page and language in <paramref name="pages"/> that has none.
     /// Pages that an admin has written stay as they are. Keys and locales are stored in lower case, the
     /// form the endpoints look pages up by. Each page it writes also gets its first revision. Safe for
-    /// replicas that start together: on PostgreSQL they take a lock one after another, so the second finds
-    /// the pages and writes none.
+    /// replicas that start together on PostgreSQL.
     /// </summary>
     public static async Task SeedAppKitLegalPagesAsync<TContext>(this IServiceProvider services, IEnumerable<LegalPageSeed> pages, CancellationToken cancellationToken = default)
         where TContext : DbContext
@@ -190,29 +189,32 @@ public static class LegalPagesExtensions
         var db = scope.ServiceProvider.GetRequiredService<TContext>();
         var now = (scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
 
-        // Raw SQL because EF Core has no advisory lock API. The lock ends with the transaction, also on an exception.
         var useLock = db.Database.ProviderName == NpgsqlProvider;
-        await using var transaction = useLock ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
-        if (useLock)
-            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SeedLockKey})", cancellationToken);
-
-        var existing = (await db.Set<LegalPage>().Select(p => new { p.Key, p.Locale }).ToListAsync(cancellationToken))
-            .Select(p => (p.Key.ToLowerInvariant(), p.Locale.ToLowerInvariant())).ToHashSet();
-        foreach (var page in pages)
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
-            var key = page.Key.ToLowerInvariant();
-            var locale = page.Locale.ToLowerInvariant();
-            // Add returns false for a page that exists or that appears twice in the seed.
-            if (existing.Add((key, locale)))
+            db.ChangeTracker.Clear();
+            await using var transaction = useLock ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+            if (useLock)
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SeedLockKey})", ct);
+
+            var existing = (await db.Set<LegalPage>().Select(p => new { p.Key, p.Locale }).ToListAsync(ct))
+                .Select(p => (p.Key.ToLowerInvariant(), p.Locale.ToLowerInvariant())).ToHashSet();
+            foreach (var page in pages)
             {
-                var seeded = new LegalPage { Key = key, Locale = locale, Title = page.Title, BodyMarkdown = page.BodyMarkdown, UpdatedAt = now };
-                db.Set<LegalPage>().Add(seeded);
-                db.Set<LegalPageRevision>().Add(LegalPageHandlers<TContext>.Revision(seeded, savedBy: null));
+                var key = page.Key.ToLowerInvariant();
+                var locale = page.Locale.ToLowerInvariant();
+                // Add returns false for a page that exists or that appears twice in the seed.
+                if (existing.Add((key, locale)))
+                {
+                    var seeded = new LegalPage { Key = key, Locale = locale, Title = page.Title, BodyMarkdown = page.BodyMarkdown, UpdatedAt = now };
+                    db.Set<LegalPage>().Add(seeded);
+                    db.Set<LegalPageRevision>().Add(LegalPageHandlers<TContext>.Revision(seeded, savedBy: null));
+                }
             }
-        }
-        await db.SaveChangesAsync(cancellationToken);
-        if (transaction is not null)
-            await transaction.CommitAsync(cancellationToken);
+            await db.SaveChangesAsync(ct);
+            if (transaction is not null)
+                await transaction.CommitAsync(ct);
+        }, cancellationToken);
     }
 
     /// <summary>

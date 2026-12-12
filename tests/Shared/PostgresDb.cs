@@ -1,11 +1,11 @@
 using Npgsql;
 using Xunit;
 
-namespace SjolystInnovation.AppKit.SiteSettings.Tests;
+namespace SjolystInnovation.AppKit.Tests;
 
 /// <summary>
-/// An empty database on the PostgreSQL server in <c>APPKIT_TEST_POSTGRES</c>, dropped on dispose. CI runs a server
-/// for it. A run without the variable skips the tests that need it.
+/// An empty database on the PostgreSQL server in <c>APPKIT_TEST_POSTGRES</c>, dropped on dispose. A run without
+/// the variable skips the tests that need it.
 /// </summary>
 public sealed class PostgresDb : IAsyncDisposable
 {

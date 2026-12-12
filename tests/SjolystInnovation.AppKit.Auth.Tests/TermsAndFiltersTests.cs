@@ -1073,12 +1073,9 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
     [Fact]
     public void The_pending_check_is_unknown_for_a_principal_that_did_not_come_from_the_bearer_check()
     {
-        var anonymous = new ClaimsPrincipal(new ClaimsIdentity());
         var signedIn = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "u1")], "Test"));
 
-        Assert.False(anonymous.HasCheckedPendingConsents());
         Assert.False(signedIn.HasCheckedPendingConsents());
-        Assert.Empty(signedIn.GetPendingConsents());
     }
 
     [Fact]

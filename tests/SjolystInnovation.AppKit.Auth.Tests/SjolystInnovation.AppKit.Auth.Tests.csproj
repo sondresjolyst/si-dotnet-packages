@@ -20,6 +20,9 @@
     <EmbeddedResource Include="ExpectedEmails\*.html" LogicalName="ExpectedEmails.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\PostgresDb.cs" Link="PostgresDb.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SjolystInnovation.AppKit.Auth\SjolystInnovation.AppKit.Auth.csproj" />
   </ItemGroup>
 </Project>

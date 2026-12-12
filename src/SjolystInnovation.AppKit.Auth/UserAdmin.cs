@@ -110,9 +110,9 @@ public static partial class UserAdminExtensions
     /// Creates the first admin from <c>Seed:AdminEmail</c> and <c>Seed:AdminPassword</c> while no user holds
     /// the admin role, or gives the role to an existing user with that email. The names come from
     /// <c>Seed:AdminFirstName</c> and <c>Seed:AdminLastName</c>. The first name defaults to <c>Admin</c> and
-    /// the last name to empty. Does nothing when the email or the password is not set. Safe for replicas that
-    /// start together: on PostgreSQL they take a lock one after another, so the second finds the admin and
-    /// does nothing. Logs an error when the admin role cannot be given. The admin role is
+    /// the last name to empty. Does nothing when the email or the password is not set. Logs an error when the
+    /// admin role cannot be given. Safe for replicas that start together on PostgreSQL, which needs the EF Core
+    /// Identity stores. The admin role is
     /// <see cref="AppKitAccountOptions.AdminRole"/>, so you must register
     /// <see cref="AccountServiceCollectionExtensions.AddAppKitAccounts{TUser, TContext}"/>.
     /// </summary>
@@ -138,48 +138,45 @@ public static partial class UserAdminExtensions
         var users = scope.ServiceProvider.GetRequiredService<UserManager<TUser>>();
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Seed");
 
-        // The user store and the lock use the same scoped context, so the writes below run under the lock.
-        await using var seedLock = await SeedLock.TakeAsync(scope.ServiceProvider.GetRequiredService<IUserStore<TUser>>(), SeedLock.FirstAdminKey);
-        if ((await users.GetUsersInRoleAsync(adminRole)).Count > 0)
-            return;
-
-        var existing = await users.FindByEmailAsync(email);
-        if (existing is not null)
+        await SeedLock.RunAsync(scope.ServiceProvider, scope.ServiceProvider.GetRequiredService<IUserStore<TUser>>(), SeedLock.FirstAdminKey, logger, async _ =>
         {
-            var promoted = await users.AddToRoleAsync(existing, adminRole);
-            if (promoted.Succeeded)
+            if ((await users.GetUsersInRoleAsync(adminRole)).Count > 0)
+                return;
+
+            var existing = await users.FindByEmailAsync(email);
+            if (existing is not null)
             {
-                await seedLock.CommitAsync();
-                Log.SeedPromoted(logger, existing.Id);
+                var promoted = await users.AddToRoleAsync(existing, adminRole);
+                if (promoted.Succeeded)
+                    Log.SeedPromoted(logger, existing.Id);
+                else
+                    Log.SeedRoleFailed(logger, existing.Id, string.Join(" ", promoted.Errors.Select(e => e.Description)));
+                return;
             }
-            else
-                Log.SeedRoleFailed(logger, existing.Id, string.Join(" ", promoted.Errors.Select(e => e.Description)));
-            return;
-        }
 
-        var user = newUser(new AppKitNewUser(email, configuration["Seed:AdminFirstName"] ?? "Admin", configuration["Seed:AdminLastName"] ?? ""));
-        user.UserName ??= email;
-        user.Email = email;
-        user.EmailConfirmed = true;
-        var created = await users.CreateAsync(user, password);
-        if (!created.Succeeded)
-        {
-            Log.SeedFailed(logger, string.Join(" ", created.Errors.Select(e => e.Description)));
-            return;
-        }
-        var granted = await users.AddToRoleAsync(user, adminRole);
-        await seedLock.CommitAsync();
-        if (granted.Succeeded)
-            Log.SeedCreated(logger, user.Id);
-        else
-            Log.SeedRoleFailed(logger, user.Id, string.Join(" ", granted.Errors.Select(e => e.Description)));
+            var user = newUser(new AppKitNewUser(email, configuration["Seed:AdminFirstName"] ?? "Admin", configuration["Seed:AdminLastName"] ?? ""));
+            user.UserName ??= email;
+            user.Email = email;
+            user.EmailConfirmed = true;
+            var created = await users.CreateAsync(user, password);
+            if (!created.Succeeded)
+            {
+                Log.SeedFailed(logger, string.Join(" ", created.Errors.Select(e => e.Description)));
+                return;
+            }
+            var granted = await users.AddToRoleAsync(user, adminRole);
+            if (granted.Succeeded)
+                Log.SeedCreated(logger, user.Id);
+            else
+                Log.SeedRoleFailed(logger, user.Id, string.Join(" ", granted.Errors.Select(e => e.Description)));
+        });
     }
 
     /// <summary>
     /// Creates each role in <paramref name="roles"/> that does not exist yet. Existing roles stay as they
-    /// are, so the call is safe on every startup and for replicas that start together. On PostgreSQL the
-    /// replicas take a lock one after another, so the second finds the roles and creates none. Logs each role
-    /// it creates and each role it fails to create.
+    /// are, so the call is safe on every startup. It is also safe for replicas that start together on
+    /// PostgreSQL, which needs the EF Core Identity stores. Logs each role it creates and each role it fails to
+    /// create.
     /// </summary>
     /// <param name="services">The app's service provider.</param>
     /// <param name="roles">The role names the app uses.</param>
@@ -192,19 +189,19 @@ public static partial class UserAdminExtensions
         var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Seed");
 
-        // The role store and the lock use the same scoped context, so the writes below run under the lock.
-        await using var seedLock = await SeedLock.TakeAsync(scope.ServiceProvider.GetRequiredService<IRoleStore<IdentityRole>>(), SeedLock.RolesKey);
-        foreach (var role in roles)
+        await SeedLock.RunAsync(scope.ServiceProvider, scope.ServiceProvider.GetRequiredService<IRoleStore<IdentityRole>>(), SeedLock.RolesKey, logger, async _ =>
         {
-            if (await roleManager.RoleExistsAsync(role))
-                continue;
-            var created = await roleManager.CreateAsync(new IdentityRole(role));
-            if (created.Succeeded)
-                Log.RoleCreated(logger, role);
-            else
-                Log.RoleFailed(logger, role, string.Join(" ", created.Errors.Select(e => e.Description)));
-        }
-        await seedLock.CommitAsync();
+            foreach (var role in roles)
+            {
+                if (await roleManager.RoleExistsAsync(role))
+                    continue;
+                var created = await roleManager.CreateAsync(new IdentityRole(role));
+                if (created.Succeeded)
+                    Log.RoleCreated(logger, role);
+                else
+                    Log.RoleFailed(logger, role, string.Join(" ", created.Errors.Select(e => e.Description)));
+            }
+        });
     }
 
     internal static partial class Log

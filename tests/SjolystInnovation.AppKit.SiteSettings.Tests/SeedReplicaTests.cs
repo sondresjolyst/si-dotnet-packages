@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using SjolystInnovation.AppKit.Tests;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.SiteSettings.Tests;
@@ -7,13 +8,12 @@ namespace SjolystInnovation.AppKit.SiteSettings.Tests;
 /// <summary>Runs the legal page seed in two replicas at the same moment against one empty PostgreSQL database.</summary>
 public sealed class SeedReplicaTests
 {
-    // Each round is a new empty database, so the replicas meet the empty tables again and again.
     private const int Rounds = 8;
 
-    private static ServiceProvider Replica(string connectionString)
+    private static ServiceProvider Replica(string connectionString, bool retry = false)
     {
         var services = new ServiceCollection().AddLogging();
-        services.AddDbContext<TestDbContext>(o => o.UseNpgsql(connectionString));
+        services.AddDbContext<TestDbContext>(o => o.UseNpgsql(connectionString, n => { if (retry) n.EnableRetryOnFailure(); }));
         return services.BuildServiceProvider();
     }
 
@@ -43,5 +43,19 @@ public sealed class SeedReplicaTests
             Assert.Equal(["privacy/en", "privacy/no", "terms/en", "terms/no"], (await db.LegalPages.ToListAsync()).Select(p => $"{p.Key}/{p.Locale}").Order().ToList());
             Assert.Equal(4, await db.Set<LegalPageRevision>().CountAsync());
         }
+    }
+
+    [Fact]
+    public async Task Seeding_works_with_a_retrying_execution_strategy()
+    {
+        await using var database = await PostgresDb.CreateAsync();
+        await using var replica = Replica(database.ConnectionString, retry: true);
+        using (var scope = replica.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync();
+
+        await replica.SeedAppKitLegalPagesAsync<TestDbContext>([new("terms", "en", "Terms", "## Terms")]);
+
+        using var read = replica.CreateScope();
+        Assert.Single(await read.ServiceProvider.GetRequiredService<TestDbContext>().LegalPages.ToListAsync());
     }
 }

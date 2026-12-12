@@ -14,6 +14,9 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\PostgresDb.cs" Link="PostgresDb.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SjolystInnovation.AppKit.SiteSettings\SjolystInnovation.AppKit.SiteSettings.csproj" />
   </ItemGroup>
 </Project>
