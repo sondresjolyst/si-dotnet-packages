@@ -110,6 +110,11 @@ public sealed record LegalPageBody(string? Title, string? BodyMarkdown);
 /// <summary>Maps, seeds, configures, and looks up the legal pages.</summary>
 public static class LegalPagesExtensions
 {
+    private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+    // The advisory lock that replicas starting together take around the seed.
+    private const long SeedLockKey = 0x4150_504B_4954_0201;
+
     /// <summary>
     /// Maps <see cref="LegalPage"/> to the <c>LegalPages</c> table, with one page per key and locale, and
     /// <see cref="LegalPageRevision"/> to the <c>LegalPageRevisions</c> table.
@@ -172,7 +177,9 @@ public static class LegalPagesExtensions
     /// <summary>
     /// Writes the starting text for every page and language in <paramref name="pages"/> that has none.
     /// Pages that an admin has written stay as they are. Keys and locales are stored in lower case, the
-    /// form the endpoints look pages up by. Each page it writes also gets its first revision.
+    /// form the endpoints look pages up by. Each page it writes also gets its first revision. Safe for
+    /// replicas that start together: on PostgreSQL they take a lock one after another, so the second finds
+    /// the pages and writes none.
     /// </summary>
     public static async Task SeedAppKitLegalPagesAsync<TContext>(this IServiceProvider services, IEnumerable<LegalPageSeed> pages, CancellationToken cancellationToken = default)
         where TContext : DbContext
@@ -182,6 +189,13 @@ public static class LegalPagesExtensions
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<TContext>();
         var now = (scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+
+        // Raw SQL because EF Core has no advisory lock API. The lock ends with the transaction, also on an exception.
+        var useLock = db.Database.ProviderName == NpgsqlProvider;
+        await using var transaction = useLock ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (useLock)
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SeedLockKey})", cancellationToken);
+
         var existing = (await db.Set<LegalPage>().Select(p => new { p.Key, p.Locale }).ToListAsync(cancellationToken))
             .Select(p => (p.Key.ToLowerInvariant(), p.Locale.ToLowerInvariant())).ToHashSet();
         foreach (var page in pages)
@@ -197,6 +211,8 @@ public static class LegalPagesExtensions
             }
         }
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+            await transaction.CommitAsync(cancellationToken);
     }
 
     /// <summary>
