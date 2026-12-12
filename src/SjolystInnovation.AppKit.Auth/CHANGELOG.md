@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.1.0...SjolystInnovation.AppKit.Auth-v2.2.0) (2026-12-12)
+
+
+### Features
+
+* **appkit:** add pending consent check and replica safe seed helpers ([#184](https://github.com/sondresjolyst/si-dotnet-packages/issues/184)) ([eea4e05](https://github.com/sondresjolyst/si-dotnet-packages/commit/eea4e05bb22ec1fad267a8b8bf570835d483ee54))
+
+
+### Bug Fixes
+
+* **auth:** refresh the cached user check when the password changes ([#175](https://github.com/sondresjolyst/si-dotnet-packages/issues/175)) ([0e95d8a](https://github.com/sondresjolyst/si-dotnet-packages/commit/0e95d8a7e215d8f73a36d1c53d41dc1f10b4ced1))
+
+
+### Dependencies
+
+* **nuget:** update .net packages to 11.0.1 ([#185](https://github.com/sondresjolyst/si-dotnet-packages/issues/185)) ([d06d182](https://github.com/sondresjolyst/si-dotnet-packages/commit/d06d1828bc3da20cca4f8de9b54ab1bd045afb9b))
+
 ## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.0.0...SjolystInnovation.AppKit.Auth-v2.1.0) (2026-11-23)
 
 

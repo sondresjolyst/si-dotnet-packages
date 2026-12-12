@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v2.0.0...SjolystInnovation.AppKit.SiteSettings-v2.1.0) (2026-12-12)
+
+
+### Features
+
+* **appkit:** add pending consent check and replica safe seed helpers ([#184](https://github.com/sondresjolyst/si-dotnet-packages/issues/184)) ([eea4e05](https://github.com/sondresjolyst/si-dotnet-packages/commit/eea4e05bb22ec1fad267a8b8bf570835d483ee54))
+
+
+### Dependencies
+
+* **nuget:** update .net packages to 11.0.1 ([#185](https://github.com/sondresjolyst/si-dotnet-packages/issues/185)) ([d06d182](https://github.com/sondresjolyst/si-dotnet-packages/commit/d06d1828bc3da20cca4f8de9b54ab1bd045afb9b))
+
 ## [2.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v1.2.1...SjolystInnovation.AppKit.SiteSettings-v2.0.0) (2026-11-22)
 
 

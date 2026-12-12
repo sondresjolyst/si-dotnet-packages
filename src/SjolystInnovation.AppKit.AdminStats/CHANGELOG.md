@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.AdminStats-v2.0.0...SjolystInnovation.AppKit.AdminStats-v2.0.1) (2026-12-12)
+
+
+### Dependencies
+
+* **nuget:** update .net packages to 11.0.1 ([#185](https://github.com/sondresjolyst/si-dotnet-packages/issues/185)) ([d06d182](https://github.com/sondresjolyst/si-dotnet-packages/commit/d06d1828bc3da20cca4f8de9b54ab1bd045afb9b))
+
 ## [2.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.AdminStats-v1.0.2...SjolystInnovation.AppKit.AdminStats-v2.0.0) (2026-11-22)
 
 
