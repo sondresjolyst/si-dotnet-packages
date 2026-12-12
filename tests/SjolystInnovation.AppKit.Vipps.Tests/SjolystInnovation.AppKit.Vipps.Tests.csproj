@@ -11,6 +11,10 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\PostgresDb.cs" Link="PostgresDb.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SjolystInnovation.AppKit.Vipps\SjolystInnovation.AppKit.Vipps.csproj" />

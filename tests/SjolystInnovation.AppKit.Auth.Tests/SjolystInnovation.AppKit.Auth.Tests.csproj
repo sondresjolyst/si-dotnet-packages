@@ -11,12 +11,16 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" Version="11.0.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="ExpectedEmails\*.html" LogicalName="ExpectedEmails.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\PostgresDb.cs" Link="PostgresDb.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SjolystInnovation.AppKit.Auth\SjolystInnovation.AppKit.Auth.csproj" />

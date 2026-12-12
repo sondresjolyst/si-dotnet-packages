@@ -25,6 +25,9 @@ build and tests on every pull request.
 
 ## Good to know
 
+- Some tests in Auth, SiteSettings and Vipps need a PostgreSQL server. Set `APPKIT_TEST_POSTGRES` to a
+  connection string for it, such as `Host=localhost;Username=postgres;Password=postgres`. Without it
+  they are skipped.
 - The packages target .NET 11. Warnings are errors, at the `latest-recommended` analysis level.
 - Apart from other packages in this repository, a package depends only on Microsoft packages, such as
   `Microsoft.Extensions.*`, Entity Framework Core, `System.IdentityModel.Tokens.Jwt`, and SkiaSharp.

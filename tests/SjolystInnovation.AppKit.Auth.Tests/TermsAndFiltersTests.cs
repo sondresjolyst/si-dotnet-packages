@@ -250,7 +250,7 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
                             group.MapGet("a", () => "ok");
                             group.MapGet("b", () => "ok");
                         }
-                        e.MapGet("/facts", (ClaimsPrincipal user) => new { verified = user.IsEmailVerified(), pending = user.GetPendingConsents() }).RequireAuthorization();
+                        e.MapGet("/facts", (ClaimsPrincipal user) => new { verified = user.IsEmailVerified(), pending = user.GetPendingConsents(), pendingChecked = user.HasCheckedPendingConsents() }).RequireAuthorization();
                     });
                 }))
             .Build();
@@ -1050,6 +1050,32 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
         Assert.False(facts.GetProperty("verified").GetBoolean());
         var pending = Assert.Single(facts.GetProperty("pending").EnumerateArray());
         Assert.Equal(("terms", "v2"), (pending.GetProperty("document").GetString(), pending.GetProperty("version").GetString()));
+    }
+
+    [Fact]
+    public async Task The_pending_check_is_known_for_a_user_from_the_bearer_check_with_and_without_pending_documents()
+    {
+        await StartAsync();
+        await SeedAsync("u1");
+        var token = await TokenAsync("u1");
+
+        var clean = JsonElement.Parse(await (await GetAsync("/facts", token)).Content.ReadAsStringAsync());
+        Assert.True(clean.GetProperty("pendingChecked").GetBoolean());
+        Assert.Equal(0, clean.GetProperty("pending").GetArrayLength());
+
+        await RequireAsync(_start);
+        ExpireUserCheck("u1");
+        var pending = JsonElement.Parse(await (await GetAsync("/facts", token)).Content.ReadAsStringAsync());
+        Assert.True(pending.GetProperty("pendingChecked").GetBoolean());
+        Assert.Equal(1, pending.GetProperty("pending").GetArrayLength());
+    }
+
+    [Fact]
+    public void The_pending_check_is_unknown_for_a_principal_that_did_not_come_from_the_bearer_check()
+    {
+        var signedIn = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "u1")], "Test"));
+
+        Assert.False(signedIn.HasCheckedPendingConsents());
     }
 
     [Fact]

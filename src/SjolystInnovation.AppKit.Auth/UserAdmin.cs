@@ -110,7 +110,9 @@ public static partial class UserAdminExtensions
     /// Creates the first admin from <c>Seed:AdminEmail</c> and <c>Seed:AdminPassword</c> while no user holds
     /// the admin role, or gives the role to an existing user with that email. The names come from
     /// <c>Seed:AdminFirstName</c> and <c>Seed:AdminLastName</c>. The first name defaults to <c>Admin</c> and
-    /// the last name to empty. Does nothing when the email or the password is not set. The admin role is
+    /// the last name to empty. Does nothing when the email or the password is not set. Logs an error when the
+    /// admin role cannot be given. Safe for replicas that start together on PostgreSQL, which needs the EF Core
+    /// Identity stores. The admin role is
     /// <see cref="AppKitAccountOptions.AdminRole"/>, so you must register
     /// <see cref="AccountServiceCollectionExtensions.AddAppKitAccounts{TUser, TContext}"/>.
     /// </summary>
@@ -135,34 +137,46 @@ public static partial class UserAdminExtensions
         using var scope = services.CreateScope();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<TUser>>();
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Seed");
-        if ((await users.GetUsersInRoleAsync(adminRole)).Count > 0)
-            return;
 
-        var existing = await users.FindByEmailAsync(email);
-        if (existing is not null)
+        await SeedLock.RunAsync(scope.ServiceProvider, scope.ServiceProvider.GetRequiredService<IUserStore<TUser>>(), SeedLock.FirstAdminKey, logger, async _ =>
         {
-            await users.AddToRoleAsync(existing, adminRole);
-            Log.SeedPromoted(logger, existing.Id);
-            return;
-        }
+            if ((await users.GetUsersInRoleAsync(adminRole)).Count > 0)
+                return;
 
-        var user = newUser(new AppKitNewUser(email, configuration["Seed:AdminFirstName"] ?? "Admin", configuration["Seed:AdminLastName"] ?? ""));
-        user.UserName ??= email;
-        user.Email = email;
-        user.EmailConfirmed = true;
-        var created = await users.CreateAsync(user, password);
-        if (!created.Succeeded)
-        {
-            Log.SeedFailed(logger, string.Join(" ", created.Errors.Select(e => e.Description)));
-            return;
-        }
-        await users.AddToRoleAsync(user, adminRole);
-        Log.SeedCreated(logger, user.Id);
+            var existing = await users.FindByEmailAsync(email);
+            if (existing is not null)
+            {
+                var promoted = await users.AddToRoleAsync(existing, adminRole);
+                if (promoted.Succeeded)
+                    Log.SeedPromoted(logger, existing.Id);
+                else
+                    Log.SeedRoleFailed(logger, existing.Id, string.Join(" ", promoted.Errors.Select(e => e.Description)));
+                return;
+            }
+
+            var user = newUser(new AppKitNewUser(email, configuration["Seed:AdminFirstName"] ?? "Admin", configuration["Seed:AdminLastName"] ?? ""));
+            user.UserName ??= email;
+            user.Email = email;
+            user.EmailConfirmed = true;
+            var created = await users.CreateAsync(user, password);
+            if (!created.Succeeded)
+            {
+                Log.SeedFailed(logger, string.Join(" ", created.Errors.Select(e => e.Description)));
+                return;
+            }
+            var granted = await users.AddToRoleAsync(user, adminRole);
+            if (granted.Succeeded)
+                Log.SeedCreated(logger, user.Id);
+            else
+                Log.SeedRoleFailed(logger, user.Id, string.Join(" ", granted.Errors.Select(e => e.Description)));
+        });
     }
 
     /// <summary>
     /// Creates each role in <paramref name="roles"/> that does not exist yet. Existing roles stay as they
-    /// are, so the call is safe on every startup. Logs each role it creates and each role it fails to create.
+    /// are, so the call is safe on every startup. It is also safe for replicas that start together on
+    /// PostgreSQL, which needs the EF Core Identity stores. Logs each role it creates and each role it fails to
+    /// create.
     /// </summary>
     /// <param name="services">The app's service provider.</param>
     /// <param name="roles">The role names the app uses.</param>
@@ -174,16 +188,20 @@ public static partial class UserAdminExtensions
         using var scope = services.CreateScope();
         var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Seed");
-        foreach (var role in roles)
+
+        await SeedLock.RunAsync(scope.ServiceProvider, scope.ServiceProvider.GetRequiredService<IRoleStore<IdentityRole>>(), SeedLock.RolesKey, logger, async _ =>
         {
-            if (await roleManager.RoleExistsAsync(role))
-                continue;
-            var created = await roleManager.CreateAsync(new IdentityRole(role));
-            if (created.Succeeded)
-                Log.RoleCreated(logger, role);
-            else
-                Log.RoleFailed(logger, role, string.Join(" ", created.Errors.Select(e => e.Description)));
-        }
+            foreach (var role in roles)
+            {
+                if (await roleManager.RoleExistsAsync(role))
+                    continue;
+                var created = await roleManager.CreateAsync(new IdentityRole(role));
+                if (created.Succeeded)
+                    Log.RoleCreated(logger, role);
+                else
+                    Log.RoleFailed(logger, role, string.Join(" ", created.Errors.Select(e => e.Description)));
+            }
+        });
     }
 
     internal static partial class Log
@@ -196,6 +214,9 @@ public static partial class UserAdminExtensions
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Could not create the seed admin: {Errors}")]
         public static partial void SeedFailed(ILogger logger, string errors);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Could not give the admin role to the seed user {UserId}: {Errors}")]
+        public static partial void SeedRoleFailed(ILogger logger, string userId, string errors);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Created the role {Role}.")]
         public static partial void RoleCreated(ILogger logger, string role);

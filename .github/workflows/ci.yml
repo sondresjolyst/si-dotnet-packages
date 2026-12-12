@@ -15,6 +15,21 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    # The seed tests start two replicas against one real PostgreSQL database.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APPKIT_TEST_POSTGRES: Host=localhost;Username=postgres;Password=postgres
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

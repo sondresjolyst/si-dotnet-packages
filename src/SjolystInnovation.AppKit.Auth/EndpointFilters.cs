@@ -42,7 +42,7 @@ public static class AppKitEndpointFilterExtensions
         {
             RequireOptIn(factory.ApplicationServices, nameof(RequireCurrentTerms));
             return invocation => invocation.HttpContext.User.Identity?.IsAuthenticated != true
-                || (invocation.HttpContext.User.HasPendingFact() && invocation.HttpContext.User.GetPendingConsents().Count == 0)
+                || (invocation.HttpContext.User.HasCheckedPendingConsents() && invocation.HttpContext.User.GetPendingConsents().Count == 0)
                 ? next(invocation)
                 : ValueTask.FromResult<object?>(AuthResults.Error(AuthErrorCodes.TermsAcceptanceRequired, "Accept the current terms to use this.", StatusCodes.Status403Forbidden));
         });

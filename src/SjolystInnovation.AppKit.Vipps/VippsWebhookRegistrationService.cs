@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -18,6 +19,7 @@ internal sealed partial class VippsWebhookRegistrationService<TContext>(
     where TContext : DbContext
 {
     private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
+    private static readonly bool[] Environments = [false, true];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -54,70 +56,77 @@ internal sealed partial class VippsWebhookRegistrationService<TContext>(
         // Instances starting together register one at a time. Otherwise one could delete the registration
         // another just stored. Raw SQL because EF Core has no advisory lock API.
         var useLock = options.AdvisoryLockKey is not null && db.Database.ProviderName == NpgsqlProvider;
-        await using var transaction = useLock ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
-        if (useLock)
-            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({options.AdvisoryLockKey!.Value})", cancellationToken);
-
-        var registered = new Dictionary<bool, IReadOnlyList<VippsWebhook>>();
-        foreach (var isTest in new[] { false, true })
-        {
-            if (!vipps.For(isTest).IsConfigured) continue;
-            try
-            {
-                registered[isTest] = await client.ListWebhooksAsync(isTest, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                Log.ListFailed(logger, ex, Environment(isTest));
-            }
-        }
-
         var stale = new List<(string Id, bool IsTest, string Slot)>();
-        var changed = await MoveToTheirEnvironmentAsync(options, store, registered, stale, cancellationToken);
-        var baseUrl = options.PublicBaseUrl.TrimEnd('/');
-        foreach (var isTest in new[] { false, true })
+        var changed = false;
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
-            if (!registered.TryGetValue(isTest, out var existing)) continue;
-            var environment = Environment(isTest);
-            foreach (var slot in options.Slots)
+            db.ChangeTracker.Clear();
+            await using var transaction = useLock ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+            if (useLock)
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({options.AdvisoryLockKey!.Value})", ct);
+
+            var registered = new Dictionary<bool, IReadOnlyList<VippsWebhook>>();
+            foreach (var isTest in Environments)
             {
-                var stored = await store.GetAsync(slot.Name, isTest, cancellationToken);
-                var listed = stored is not null && existing.Any(h => h.Id == stored.Id);
-                if (listed && protector.TryUnprotect(stored!.ProtectedSecret, out _)) continue;
-                if (listed)
-                    Log.UnreadableSecret(logger, slot.Name, environment, stored!.Id);
-
-                // A live slot may hold a test registration. Without the test listing that cannot be ruled
-                // out, so the slot is left as it is.
-                if (!listed && !isTest && stored is not null && vipps.Test.IsConfigured && !registered.ContainsKey(true))
-                {
-                    Log.LeftInPlace(logger, slot.Name, stored.Id);
-                    continue;
-                }
-
-                var url = baseUrl + slot.Path;
+                if (!vipps.For(isTest).IsConfigured) continue;
                 try
                 {
-                    var created = await client.RegisterWebhookAsync(url, [.. slot.EventsToRegister], isTest, cancellationToken);
-                    await store.SetAsync(slot.Name, isTest, new VippsWebhookRegistration(created.Id, protector.Protect(created.Secret)), cancellationToken);
-                    changed = true;
-                    Log.Registered(logger, slot.Name, environment, created.Id);
-
-                    // Vipps hands out a secret only when registering, so other registrations for this URL
-                    // cannot be verified. They are deleted once the new registration is stored.
-                    stale.AddRange(existing.Where(h => SameUrl(h.Url, url)).Select(h => (h.Id, isTest, slot.Name)));
+                    registered[isTest] = await client.ListWebhooksAsync(isTest, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    Log.RegisterFailed(logger, ex, slot.Name, environment);
+                    Log.ListFailed(logger, ex, Environment(isTest));
                 }
             }
-        }
 
-        if (changed)
-            await db.SaveChangesAsync(cancellationToken);
-        if (transaction is not null)
-            await transaction.CommitAsync(cancellationToken);
+            stale.Clear();
+            changed = await MoveToTheirEnvironmentAsync(options, store, registered, stale, ct);
+            var baseUrl = options.PublicBaseUrl.TrimEnd('/');
+            foreach (var isTest in Environments)
+            {
+                if (!registered.TryGetValue(isTest, out var existing)) continue;
+                var environment = Environment(isTest);
+                foreach (var slot in options.Slots)
+                {
+                    var stored = await store.GetAsync(slot.Name, isTest, ct);
+                    var listed = stored is not null && existing.Any(h => h.Id == stored.Id);
+                    if (listed && protector.TryUnprotect(stored!.ProtectedSecret, out _)) continue;
+                    if (listed)
+                        Log.UnreadableSecret(logger, slot.Name, environment, stored!.Id);
+
+                    // A live slot may hold a test registration. Without the test listing that cannot be ruled
+                    // out, so the slot is left as it is.
+                    if (!listed && !isTest && stored is not null && vipps.Test.IsConfigured && !registered.ContainsKey(true))
+                    {
+                        Log.LeftInPlace(logger, slot.Name, stored.Id);
+                        continue;
+                    }
+
+                    var url = baseUrl + slot.Path;
+                    try
+                    {
+                        var created = await client.RegisterWebhookAsync(url, [.. slot.EventsToRegister], isTest, ct);
+                        await store.SetAsync(slot.Name, isTest, new VippsWebhookRegistration(created.Id, protector.Protect(created.Secret)), ct);
+                        changed = true;
+                        Log.Registered(logger, slot.Name, environment, created.Id);
+
+                        // Vipps hands out a secret only when registering, so other registrations for this URL
+                        // cannot be verified. They are deleted once the new registration is stored.
+                        stale.AddRange(existing.Where(h => SameUrl(h.Url, url)).Select(h => (h.Id, isTest, slot.Name)));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log.RegisterFailed(logger, ex, slot.Name, environment);
+                    }
+                }
+            }
+
+            if (changed)
+                await db.SaveChangesAsync(ct);
+            if (transaction is not null)
+                await transaction.CommitAsync(ct);
+        }, cancellationToken);
+
         // Runs after the commit, so a read in between cannot cache the old secrets.
         if (changed)
         {
