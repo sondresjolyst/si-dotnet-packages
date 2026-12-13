@@ -76,6 +76,7 @@ public class AppSettings : ICompanySettings, IBrandingSettings
     public string PostalCode { get; set; } = "";
     public string AddressLocality { get; set; } = "";
     public string AddressRegion { get; set; } = "";
+    public string AddressCountry { get; set; } = "";
     public string PublicEmail { get; set; } = "post@example.com";
     public string PublicPhone { get; set; } = "";
     public string? LogoData { get; set; }
@@ -168,6 +169,7 @@ await email.SendAsync(new EmailMessage(settings.ContactRecipientEmail, subject, 
 | `PostalCode` | Optional. Four digits. |
 | `AddressLocality` | Required when a postal code is given. At most 100 characters. |
 | `AddressRegion` | Optional. At most 100 characters. |
+| `AddressCountry` | Optional. At most 100 characters. The country as it is printed, for example `Norway`. While it is set, `address` ends with it. |
 | `PublicEmail` | Required. An email address of at most 200 characters. |
 | `PublicPhone` | Optional. At most 40 characters. While it is blank, `GET company` answers an empty `phone`. |
 

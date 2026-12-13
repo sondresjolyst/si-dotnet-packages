@@ -49,6 +49,12 @@ public interface ICompanySettings
     /// <summary>The county. Optional.</summary>
     string AddressRegion { get; set; }
 
+    /// <summary>
+    /// The country as it is printed, for example <c>Norway</c>. Optional. While blank, the address has no country.
+    /// A row type that does not declare this property keeps no country, and a write to it is dropped.
+    /// </summary>
+    string AddressCountry { get => ""; set { } }
+
     /// <summary>The public contact email address.</summary>
     string PublicEmail { get; set; }
 
@@ -122,6 +128,7 @@ public sealed record SiteSettingsSaved(ICompanySettings Settings, SiteSettingsPa
 /// <param name="AddressRegion">The county.</param>
 /// <param name="PublicEmail">The public contact email address.</param>
 /// <param name="PublicPhone">The public phone number.</param>
+/// <param name="AddressCountry">The country as it is printed. Optional.</param>
 public sealed record SiteSettingsBody(
     string? ContactRecipientEmail,
     string? CompanyName,
@@ -133,7 +140,8 @@ public sealed record SiteSettingsBody(
     string? AddressLocality,
     string? AddressRegion,
     string? PublicEmail,
-    string? PublicPhone);
+    string? PublicPhone,
+    string? AddressCountry = null);
 
 /// <summary>
 /// The public company info. <paramref name="Address"/> is the one-line form for display. The separate
@@ -150,6 +158,7 @@ public sealed record SiteSettingsBody(
 /// <param name="AddressRegion">The county.</param>
 /// <param name="Email">The public contact email address.</param>
 /// <param name="Phone">The public phone number. Empty while none is set.</param>
+/// <param name="AddressCountry">The country as it is printed. Empty while none is set.</param>
 public sealed record CompanyInfo(
     string Name,
     string LegalName,
@@ -161,7 +170,8 @@ public sealed record CompanyInfo(
     string AddressLocality,
     string AddressRegion,
     string Email,
-    string Phone);
+    string Phone,
+    string AddressCountry = "");
 
 /// <summary>Maps the site settings and branding endpoints.</summary>
 public static class SiteSettingsExtensions
@@ -220,13 +230,14 @@ internal static class SiteSettingsHandlers<TContext, TSettings>
             string.IsNullOrWhiteSpace(s.CompanyLegalName) ? s.CompanyName : s.CompanyLegalName,
             s.OrgNumber,
             s.VatRegistered,
-            PostalAddress.Format(s.StreetAddress, s.PostalCode, s.AddressLocality),
+            PostalAddress.Format(s.StreetAddress, s.PostalCode, s.AddressLocality, s.AddressCountry),
             s.StreetAddress,
             s.PostalCode,
             s.AddressLocality,
             s.AddressRegion,
             s.PublicEmail,
-            s.PublicPhone));
+            s.PublicPhone,
+            s.AddressCountry));
     }
 
     public static async Task<IResult> GetAsync(HttpContext http) => TypedResults.Ok(ToBody(await FindAsync(http) ?? new TSettings()));
@@ -250,6 +261,7 @@ internal static class SiteSettingsHandlers<TContext, TSettings>
         s.AddressRegion = (body.AddressRegion ?? "").Trim();
         s.PublicEmail = body.PublicEmail!.Trim();
         s.PublicPhone = (body.PublicPhone ?? "").Trim();
+        s.AddressCountry = (body.AddressCountry ?? "").Trim();
         if (options.OnSaving is { } onSaving)
             await onSaving(new SiteSettingsSaving(s, previous, http));
         await db.SaveChangesAsync(http.RequestAborted);
@@ -260,7 +272,7 @@ internal static class SiteSettingsHandlers<TContext, TSettings>
 
     private static SiteSettingsBody ToBody(TSettings s) => new(
         s.ContactRecipientEmail, s.CompanyName, s.CompanyLegalName, s.OrgNumber, s.VatRegistered,
-        s.StreetAddress, s.PostalCode, s.AddressLocality, s.AddressRegion, s.PublicEmail, s.PublicPhone);
+        s.StreetAddress, s.PostalCode, s.AddressLocality, s.AddressRegion, s.PublicEmail, s.PublicPhone, s.AddressCountry);
 }
 
 /// <summary>
@@ -365,6 +377,7 @@ internal static class SiteSettingsValidation
         Check("AddressLocality", Blank(body.PostalCode) || !Blank(body.AddressLocality), new(SiteSettingsErrorCodes.PlaceRequired, "A postal code needs the place name that goes with it."));
         Check("AddressLocality", Fits(body.AddressLocality, 100), TooLong(100));
         Check("AddressRegion", Fits(body.AddressRegion, 100), TooLong(100));
+        Check("AddressCountry", Fits(body.AddressCountry, 100), TooLong(100));
         Check("PublicEmail", !Blank(body.PublicEmail), Required);
         Check("PublicEmail", IsEmail(body.PublicEmail) && Fits(body.PublicEmail, 200), InvalidEmail);
         Check("PublicPhone", Fits(body.PublicPhone, 40), TooLong(40));
@@ -402,10 +415,17 @@ public static class NorwegianOrgNumber
 public static class PostalAddress
 {
     /// <summary>Joins the parts into one line, for example <c>Mårvegen 21a, 4347 Lye</c>, and skips blank parts.</summary>
-    public static string Format(string? streetAddress, string? postalCode, string? addressLocality)
+    public static string Format(string? streetAddress, string? postalCode, string? addressLocality) =>
+        Format(streetAddress, postalCode, addressLocality, null);
+
+    /// <summary>
+    /// Joins the parts into one line with the country last, for example <c>Mårvegen 21a, 4347 Lye, Norway</c>,
+    /// and skips blank parts.
+    /// </summary>
+    public static string Format(string? streetAddress, string? postalCode, string? addressLocality, string? addressCountry)
     {
         var place = string.Join(' ', new[] { postalCode, addressLocality }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
-        return string.Join(", ", new[] { streetAddress, place }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
+        return string.Join(", ", new[] { streetAddress, place, addressCountry }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
     }
 
     /// <summary>Checks whether the value is a Norwegian postal code of four digits.</summary>

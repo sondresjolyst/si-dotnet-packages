@@ -27,6 +27,7 @@ public class TestSettings : ICompanySettings, IBrandingSettings
     public string PostalCode { get; set; } = "";
     public string AddressLocality { get; set; } = "";
     public string AddressRegion { get; set; } = "";
+    public string AddressCountry { get; set; } = "";
     public string PublicEmail { get; set; } = "";
     public string PublicPhone { get; set; } = "";
     public string? LogoData { get; set; }
