@@ -333,6 +333,7 @@ public class SiteSettingsTests
     [InlineData("streetAddress", "StreetAddress", 200)]
     [InlineData("addressLocality", "AddressLocality", 100)]
     [InlineData("addressRegion", "AddressRegion", 100)]
+    [InlineData("addressCountry", "AddressCountry", 100)]
     [InlineData("publicPhone", "PublicPhone", 40)]
     public async Task Text_over_its_limit_has_the_code_too_long_and_names_the_limit(string field, string key, int max)
     {
@@ -406,6 +407,33 @@ public class SiteSettingsTests
     [InlineData(null, null, null, "")]
     public void The_address_joins_the_parts_it_has(string? street, string? postalCode, string? locality, string expected) =>
         Assert.Equal(expected, PostalAddress.Format(street, postalCode, locality));
+
+    [Theory]
+    [InlineData("Mårvegen 21a", "4347", "Lye", "Norway", "Mårvegen 21a, 4347 Lye, Norway")]
+    [InlineData("Mårvegen 21a", "4347", "Lye", " Norway ", "Mårvegen 21a, 4347 Lye, Norway")]
+    [InlineData("Mårvegen 21a", "4347", "Lye", "", "Mårvegen 21a, 4347 Lye")]
+    [InlineData("Mårvegen 21a", "4347", "Lye", null, "Mårvegen 21a, 4347 Lye")]
+    [InlineData("", "", "", "Norway", "Norway")]
+    public void The_country_goes_last_when_it_is_set(string? street, string? postalCode, string? locality, string? country, string expected) =>
+        Assert.Equal(expected, PostalAddress.Format(street, postalCode, locality, country));
+
+    [Fact]
+    public async Task The_country_is_saved_trimmed_and_ends_the_public_address()
+    {
+        await using var app = await TestApp.StartAsync();
+
+        var put = await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b =>
+        {
+            b["streetAddress"] = "Mårvegen 21a"; b["postalCode"] = "4347"; b["addressLocality"] = "Lye"; b["addressCountry"] = "  Norway  ";
+        })));
+
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.Equal("Norway", (await JsonAsync(put)).GetProperty("addressCountry").GetString());
+        Assert.Equal("Norway", (await app.RowAsync())!.AddressCountry);
+        var company = await JsonAsync(await app.SendAsync(HttpMethod.Get, "/api/company", roles: null));
+        Assert.Equal("Norway", company.GetProperty("addressCountry").GetString());
+        Assert.Equal("Mårvegen 21a, 4347 Lye, Norway", company.GetProperty("address").GetString());
+    }
 
     [Theory]
     [InlineData("4347", true)]
