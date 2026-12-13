@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.2](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.1...SjolystInnovation.AppKit.Pdf-v2.0.2) (2026-12-13)
+
+
+### Dependencies
+
+* **nuget:** update PuppeteerSharp from 25.18.1 to 25.19.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update PuppeteerSharp from 25.19.0 to 26.0.0 ([546e5a1](https://github.com/sondresjolyst/si-dotnet-packages/commit/546e5a1b6a473337b6bf313cbc3ca1480c7f7b54))
+* **nuget:** update SkiaSharp from 4.158.0 to 4.159.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update SkiaSharp.NativeAssets.Linux.NoDependencies from 4.158.0 to 4.159.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update System.IdentityModel.Tokens.Jwt from 8.23.0 to 8.25.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update xunit.v3 from 4.0.3 to 4.0.4 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+
 ## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.0...SjolystInnovation.AppKit.Pdf-v2.0.1) (2026-12-06)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v2.1.0...SjolystInnovation.AppKit.SiteSettings-v2.2.0) (2026-12-13)
+
+
+### Features
+
+* **sitesettings:** add a configurable country to the company address ([#193](https://github.com/sondresjolyst/si-dotnet-packages/issues/193)) ([90f0d3a](https://github.com/sondresjolyst/si-dotnet-packages/commit/90f0d3a11c61a67306525c01b0a49e0ce26f1d8b))
+
 ## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v2.0.0...SjolystInnovation.AppKit.SiteSettings-v2.1.0) (2026-12-12)
 
 

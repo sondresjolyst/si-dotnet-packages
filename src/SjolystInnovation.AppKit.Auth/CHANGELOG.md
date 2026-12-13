@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.2.0...SjolystInnovation.AppKit.Auth-v2.2.1) (2026-12-13)
+
+
+### Dependencies
+
+* **nuget:** update PuppeteerSharp from 25.18.1 to 25.19.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update SkiaSharp from 4.158.0 to 4.159.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update SkiaSharp.NativeAssets.Linux.NoDependencies from 4.158.0 to 4.159.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update System.IdentityModel.Tokens.Jwt from 8.23.0 to 8.25.0 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+* **nuget:** update xunit.v3 from 4.0.3 to 4.0.4 ([69ffcfe](https://github.com/sondresjolyst/si-dotnet-packages/commit/69ffcfe6b975707e5586c0bd3dfef32671230061))
+
 ## [2.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.1.0...SjolystInnovation.AppKit.Auth-v2.2.0) (2026-12-12)
 
 
