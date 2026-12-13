@@ -18,7 +18,7 @@ jobs:
     # The seed tests start two replicas against one real PostgreSQL database.
     services:
       postgres:
-        image: postgres:17
+        image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
         env:
           POSTGRES_PASSWORD: postgres
         ports:
