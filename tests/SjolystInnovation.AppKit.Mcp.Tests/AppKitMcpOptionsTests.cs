@@ -9,8 +9,8 @@ public class AppKitMcpOptionsTests
         Issuer = "https://api.example.com",
         ResourceUrl = "https://api.example.com/mcp",
         RequiredRole = "Admin",
-        SigningCertificate = "c2lnbg==",
-        EncryptionCertificate = "ZW5j",
+        SigningCertificate = TestCertificates.Signing,
+        EncryptionCertificate = TestCertificates.Encryption,
         AllowedClientHosts = { "claude.ai" },
         AllowedRedirectUris = { "https://claude.ai/api/mcp/auth_callback" },
     };
@@ -91,5 +91,52 @@ public class AppKitMcpOptionsTests
         var o = Valid();
         o.AllowedRedirectUris.Add(uri);
         Assert.Empty(AppKitMcpOptions.Validate(o, false));
+    }
+    [Theory]
+    [InlineData("api.example.com")]
+    [InlineData("/relative")]
+    [InlineData("https://api.example.com/#x")]
+    [InlineData("https://api.example.com/?a=b")]
+    public void Issuer_must_be_an_absolute_uri_without_query_or_fragment(string issuer)
+    {
+        var o = Valid();
+        o.Issuer = issuer;
+        Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("Issuer"));
+        Assert.Contains(AppKitMcpOptions.Validate(o, true), p => p.Contains("Issuer"));
+    }
+
+    [Fact]
+    public void Http_issuer_is_a_problem_outside_development_only()
+    {
+        var o = Valid();
+        o.Issuer = "http://localhost:5277";
+        Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("Issuer"));
+        Assert.DoesNotContain(AppKitMcpOptions.Validate(o, true), p => p.Contains("Issuer"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/mcp")]
+    [InlineData("https://api.example.com")]
+    [InlineData("https://API.example.com/mcp")]
+    [InlineData("https://api.example.com/mcp#x")]
+    public void Resource_url_must_be_absolute_and_canonical_in_every_environment(string url)
+    {
+        var o = Valid();
+        o.ResourceUrl = url;
+        Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("ResourceUrl"));
+        Assert.Contains(AppKitMcpOptions.Validate(o, true), p => p.Contains("ResourceUrl"));
+    }
+
+    [Fact]
+    public void Certificates_that_are_not_pfx_files_with_a_private_key_are_problems_outside_development()
+    {
+        var o = Valid();
+        o.SigningCertificate = "c2lnbg==";
+        o.EncryptionCertificate = TestCertificates.PublicOnly;
+        var prod = AppKitMcpOptions.Validate(o, false);
+        Assert.Contains(prod, p => p.Contains("SigningCertificate"));
+        Assert.Contains(prod, p => p.Contains("EncryptionCertificate"));
+        Assert.Empty(AppKitMcpOptions.Validate(o, true));
     }
 }

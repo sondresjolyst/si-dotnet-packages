@@ -1,0 +1,69 @@
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using OpenIddict.Server;
+using OpenIddict.Server.AspNetCore;
+
+namespace SjolystInnovation.AppKit.Mcp;
+
+/// <summary>Registers the MCP authorization server.</summary>
+public static class McpServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers an OAuth 2.1 authorization server for MCP clients on OpenIddict, stored in
+    /// <typeparamref name="TContext"/>, whose model must call <see cref="McpModelBuilderExtensions.UseAppKitMcp"/>.
+    /// It allows the authorization code flow with S256 PKCE and rotating refresh tokens for public clients only.
+    /// A client is identified by its client metadata document on an allowlisted host. Access tokens are signed
+    /// JWTs whose audience is <see cref="AppKitMcpOptions.ResourceUrl"/>. The options are bound from
+    /// <paramref name="section"/>, then <paramref name="configure"/> runs, and start-up fails when they are invalid.
+    /// The default authentication schemes are left as they are. Map the authorize endpoint with
+    /// <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after <c>UseAuthentication()</c>.
+    /// </summary>
+    public static IServiceCollection AddAppKitMcp<TUser, TContext>(
+        this IServiceCollection services,
+        IConfigurationSection section,
+        Action<AppKitMcpOptions>? configure = null)
+        where TUser : IdentityUser
+        where TContext : DbContext
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(section);
+
+        services.AddOptions<AppKitMcpOptions>()
+            .Bind(section)
+            .Configure(o => configure?.Invoke(o))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<AppKitMcpOptions>, McpOptionsValidator>();
+        services.AddAppKitMcpClientResolution();
+        services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, McpServerOptionsSetup>();
+        services.AddOptions<OpenIddictServerAspNetCoreOptions>()
+            .Configure<IHostEnvironment>((o, environment) =>
+                // Local development may run the API over plain http.
+                o.DisableTransportSecurityRequirement = environment.IsDevelopment());
+
+        services.AddOpenIddict()
+            .AddCore(core => core.UseEntityFrameworkCore().UseDbContext<TContext>())
+            .AddServer(server =>
+            {
+                server.SetAuthorizationEndpointUris(AppKitMcpOAuthEndpoints.AuthorizePath.TrimStart('/'))
+                    .SetTokenEndpointUris(AppKitMcpOAuthEndpoints.TokenPath.TrimStart('/'));
+                server.AllowAuthorizationCodeFlow().AllowRefreshTokenFlow();
+                server.RequireProofKeyForCodeExchange();
+                server.RegisterScopes(AppKitMcpScopes.ContentRead, AppKitMcpScopes.ContentWrite);
+                server.DisableAccessTokenEncryption();
+                server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.ProcessAuthenticationContext>()
+                    .UseScopedHandler<McpClientRegistration<TContext>>()
+                    .SetOrder(OpenIddictServerHandlers.ValidateClientId.Descriptor.Order - 500)
+                    .SetType(OpenIddictServerHandlerType.Custom)
+                    .Build());
+                server.AddEventHandler(RequireMcpResource.Descriptor);
+                server.AddEventHandler(AttachMcpGrant.Descriptor);
+                server.AddEventHandler(AttachMcpMetadata.Descriptor);
+                server.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
+            });
+        return services;
+    }
+}

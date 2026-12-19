@@ -1,0 +1,185 @@
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using SjolystInnovation.AppKit.Auth;
+using SjolystInnovation.AppKit.Tests;
+
+namespace SjolystInnovation.AppKit.Mcp.Tests;
+
+public class McpTestUser : IdentityUser;
+
+public class McpTestDbContext(DbContextOptions<McpTestDbContext> options) : IdentityDbContext<McpTestUser>(options)
+{
+    protected override void OnModelCreating(ModelBuilder builder)
+    {
+        base.OnModelCreating(builder);
+        builder.UseAppKitMcp();
+    }
+}
+
+/// <summary>Answers client_id lookups from a table the test fills, in place of fetching metadata documents.</summary>
+internal sealed class StubClientResolver : IMcpClientResolver
+{
+    private readonly Dictionary<string, McpClientResult> _clients = new(StringComparer.Ordinal);
+
+    public int Calls { get; private set; }
+
+    public void Allow(string clientId, string name, params string[] redirectUris) =>
+        _clients[clientId] = McpClientResult.Ok(new McpClientDocument(clientId, name, redirectUris));
+
+    public void Refuse(string clientId) => _clients[clientId] = McpClientResult.Fail("Refused by the test.");
+
+    public Task<McpClientResult> ResolveAsync(string clientId, CancellationToken ct)
+    {
+        Calls++;
+        return Task.FromResult(_clients.TryGetValue(clientId, out var result)
+            ? result
+            : McpClientResult.Fail("Unknown to the test."));
+    }
+}
+
+/// <summary>
+/// A WebApplication on a TestServer with Identity, the MCP authorization server on a fresh PostgreSQL database,
+/// a stub client resolver and a fake clock. The client talks https to <see cref="Issuer"/> and does not follow
+/// redirects. Without <c>APPKIT_TEST_POSTGRES</c> the test is skipped.
+/// </summary>
+internal sealed class TestHost : IAsyncDisposable
+{
+    public const string Issuer = "https://localhost/";
+    public const string ResourceUrl = "https://localhost/mcp";
+    public const string ClientId = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    public const string Callback = "https://claude.ai/api/mcp/auth_callback";
+
+    private readonly PostgresDb _db;
+    private readonly WebApplication _app;
+
+    private TestHost(PostgresDb db, WebApplication app, StubClientResolver clients, FakeTimeProvider time)
+    {
+        _db = db;
+        _app = app;
+        Clients = clients;
+        Time = time;
+        Client = app.GetTestClient();
+        Client.BaseAddress = new Uri(Issuer);
+    }
+
+    public HttpClient Client { get; }
+
+    public StubClientResolver Clients { get; }
+
+    public FakeTimeProvider Time { get; }
+
+    public IServiceProvider Services => _app.Services;
+
+    /// <summary>
+    /// Starts the host. <paramref name="endpoints"/> replaces the default <c>MapAppKitMcpOAuth()</c> call,
+    /// so a test can map its own authorize endpoint. Tests pass extra services through <paramref name="services"/>.
+    /// </summary>
+    public static async Task<TestHost> StartAsync(
+        Action<AppKitMcpOptions>? configure = null,
+        Action<IServiceCollection>? services = null,
+        Action<IEndpointRouteBuilder>? endpoints = null,
+        string environment = "Development")
+    {
+        var db = await PostgresDb.CreateAsync();
+        try
+        {
+            var clients = new StubClientResolver();
+            clients.Allow(ClientId, "Claude", Callback);
+            var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+            builder.WebHost.UseTestServer();
+            builder.Logging.ClearProviders();
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Mcp:Issuer"] = Issuer,
+                ["Mcp:ResourceUrl"] = ResourceUrl,
+                ["Mcp:RequiredRole"] = "Admin",
+                ["Mcp:AllowedClientHosts:0"] = "claude.ai",
+                ["Mcp:AllowedRedirectUris:0"] = Callback,
+            });
+            builder.Services.AddDbContext<McpTestDbContext>(o => o.UseNpgsql(db.ConnectionString));
+            builder.Services.AddSingleton<TimeProvider>(time);
+            builder.Services.AddAuthorization();
+            builder.Services.AddAppKitIdentity<McpTestUser, McpTestDbContext>();
+            builder.Services.AddAppKitMcp<McpTestUser, McpTestDbContext>(builder.Configuration.GetSection("Mcp"), configure);
+            builder.Services.RemoveAll<IMcpClientResolver>();
+            builder.Services.AddSingleton<IMcpClientResolver>(clients);
+            services?.Invoke(builder.Services);
+
+            var app = builder.Build();
+            app.UseRouting();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            if (endpoints is null)
+            {
+                app.MapAppKitMcpOAuth();
+            }
+            else
+            {
+                endpoints(app);
+            }
+
+            using (var scope = app.Services.CreateScope())
+            {
+                await scope.ServiceProvider.GetRequiredService<McpTestDbContext>().Database.EnsureCreatedAsync();
+            }
+
+            await app.StartAsync();
+            return new TestHost(db, app, clients, time);
+        }
+        catch
+        {
+            await db.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>A fresh PKCE verifier and its S256 challenge.</summary>
+    public static (string Verifier, string Challenge) Pkce()
+    {
+        var verifier = Base64UrlTextEncoder.Encode(RandomNumberGenerator.GetBytes(32));
+        var challenge = Base64UrlTextEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        return (verifier, challenge);
+    }
+
+    /// <summary>
+    /// The query of a valid authorize request. Pass a value to replace a parameter, or null to leave it out.
+    /// </summary>
+    public static Dictionary<string, string?> AuthorizeParameters(string challenge) => new()
+    {
+        ["response_type"] = "code",
+        ["client_id"] = ClientId,
+        ["redirect_uri"] = Callback,
+        ["scope"] = "content:read content:write",
+        ["state"] = "state-123",
+        ["code_challenge"] = challenge,
+        ["code_challenge_method"] = "S256",
+        ["resource"] = ResourceUrl,
+    };
+
+    public static string AuthorizeUrl(IDictionary<string, string?> parameters) =>
+        QueryHelpers.AddQueryString("/oauth/authorize", parameters.Where(p => p.Value is not null));
+
+    public async ValueTask DisposeAsync()
+    {
+        Client.Dispose();
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+        await _db.DisposeAsync();
+    }
+}

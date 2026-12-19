@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
 namespace SjolystInnovation.AppKit.Mcp;
 
 /// <summary>Settings for the OAuth server and the MCP endpoint.</summary>
@@ -22,10 +25,10 @@ public sealed class AppKitMcpOptions
 
     public TimeSpan RefreshTokenLifetime { get; set; } = TimeSpan.FromDays(30);
 
-    /// <summary>A base64 PFX. Required outside development.</summary>
+    /// <summary>A base64 PFX with an RSA private key and no password. Required outside development.</summary>
     public string? SigningCertificate { get; set; }
 
-    /// <summary>A base64 PFX. Required outside development.</summary>
+    /// <summary>A base64 PFX with an RSA private key and no password. Required outside development.</summary>
     public string? EncryptionCertificate { get; set; }
 
     public string LoginPath { get; set; } = "/oauth/login";
@@ -45,28 +48,42 @@ public sealed class AppKitMcpOptions
         {
             problems.Add("Issuer is required.");
         }
+        else if (!Uri.TryCreate(o.Issuer, UriKind.Absolute, out var issuer)
+            || issuer.Scheme is not ("https" or "http")
+            || issuer.Query.Length > 0
+            || issuer.Fragment.Length > 0
+            || o.Issuer.Contains('#', StringComparison.Ordinal))
+        {
+            problems.Add("Issuer must be an absolute URL without a query or fragment.");
+        }
+        else if (!isDevelopment && issuer.Scheme != Uri.UriSchemeHttps)
+        {
+            problems.Add("Issuer must be an https URL.");
+        }
 
         if (string.IsNullOrWhiteSpace(o.RequiredRole))
         {
             problems.Add("RequiredRole is required.");
         }
 
-        if (!isDevelopment && !IsHttps(o.ResourceUrl))
+        if (!Uri.TryCreate(o.ResourceUrl, UriKind.Absolute, out var resource)
+            || resource.Scheme is not ("https" or "http")
+            || o.ResourceUrl.Contains('#', StringComparison.Ordinal)
+            || !string.Equals(resource.AbsoluteUri, o.ResourceUrl, StringComparison.Ordinal))
+        {
+            // Clients send the resource exactly as the protected resource metadata names it, and the server
+            // compares it as a string, so it must already be in the form Uri.AbsoluteUri gives.
+            problems.Add("ResourceUrl must be an absolute URL in canonical form, such as https://api.example.com/mcp.");
+        }
+        else if (!isDevelopment && resource.Scheme != Uri.UriSchemeHttps)
         {
             problems.Add("ResourceUrl must be an https URL.");
         }
 
         if (!isDevelopment)
         {
-            if (string.IsNullOrWhiteSpace(o.SigningCertificate))
-            {
-                problems.Add("SigningCertificate is required.");
-            }
-
-            if (string.IsNullOrWhiteSpace(o.EncryptionCertificate))
-            {
-                problems.Add("EncryptionCertificate is required.");
-            }
+            CheckCertificate(o.SigningCertificate, nameof(SigningCertificate), problems);
+            CheckCertificate(o.EncryptionCertificate, nameof(EncryptionCertificate), problems);
         }
 
         foreach (var uri in o.AllowedRedirectUris)
@@ -78,6 +95,41 @@ public sealed class AppKitMcpOptions
         }
 
         return problems;
+    }
+
+    /// <summary>Loads a base64 PFX with an RSA private key. Throws when the value is not one.</summary>
+    internal static X509Certificate2 LoadCertificate(string base64)
+    {
+        var certificate = X509CertificateLoader.LoadPkcs12(
+            Convert.FromBase64String(base64),
+            password: null,
+            OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet);
+        using var rsa = certificate.GetRSAPrivateKey();
+        if (rsa is null)
+        {
+            certificate.Dispose();
+            throw new CryptographicException("The certificate has no RSA private key.");
+        }
+
+        return certificate;
+    }
+
+    private static void CheckCertificate(string? value, string name, List<string> problems)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            problems.Add($"{name} is required.");
+            return;
+        }
+
+        try
+        {
+            using var certificate = LoadCertificate(value);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            problems.Add($"{name} must be a base64 PFX with an RSA private key and no password.");
+        }
     }
 
     private static bool IsHttps(string value) =>
