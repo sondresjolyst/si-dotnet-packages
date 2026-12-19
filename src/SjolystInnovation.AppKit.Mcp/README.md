@@ -40,6 +40,10 @@ app.MapAppKitMcpConnections();
 
 `AddAppKitMcp` leaves the default authentication schemes as they are, so the app's own JWT bearer stays the default. Every MCP route and policy names its own scheme.
 
+Behind a proxy that ends TLS, call `UseForwardedHeaders` before `UseAuthentication`, with the proxy trusted. Without it the app sees http and the wrong host, so the protected resource metadata answers 404, and outside development OpenIddict refuses the OAuth requests because they do not look like https.
+
+Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The account deletion then removes the MCP connections in its own transaction. With two contexts, the removal is not part of that transaction.
+
 ## Options
 
 `AppKitMcpOptions` holds the settings. The client and redirect allowlists start empty, so no client can sign in until your app adds one.
@@ -194,7 +198,7 @@ A tool the token may not use is left out of the tool list and refused when calle
 `MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account.
 
 - `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null.
-- `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404.
+- `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
 
 Both use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
 

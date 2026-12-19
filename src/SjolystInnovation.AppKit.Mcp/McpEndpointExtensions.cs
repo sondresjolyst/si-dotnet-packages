@@ -47,8 +47,9 @@ public static class McpEndpointExtensions
 
     /// <summary>
     /// Maps the MCP endpoint at <paramref name="path"/>, behind <see cref="AppKitMcpPolicies.Endpoint"/>. The path must
-    /// be the path of <see cref="AppKitMcpOptions.ResourceUrl"/>. Call it after <c>UseAuthentication()</c> and
-    /// <c>UseAuthorization()</c>.
+    /// be the path of <see cref="AppKitMcpOptions.ResourceUrl"/>. The check only requires that path to end with
+    /// <paramref name="path"/>, because an app with a PathBase, such as <c>/api</c>, maps <c>/mcp</c> for the resource
+    /// <c>https://example.com/api/mcp</c>. Call it after <c>UseAuthentication()</c> and <c>UseAuthorization()</c>.
     /// </summary>
     public static IEndpointConventionBuilder MapAppKitMcp(this IEndpointRouteBuilder endpoints, string path = "/mcp")
     {
