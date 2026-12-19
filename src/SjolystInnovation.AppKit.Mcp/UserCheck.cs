@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using ModelContextProtocol.AspNetCore.Authentication;
 using ModelContextProtocol.Authentication;
 using OpenIddict.Abstractions;
@@ -21,8 +24,10 @@ namespace SjolystInnovation.AppKit.Mcp;
 /// The scheme of <see cref="AppKitMcpPolicies.AuthenticationScheme"/>. It authenticates with the OpenIddict validation
 /// scheme only, which checks the signature, the issuer, the audience (<see cref="AppKitMcpOptions.ResourceUrl"/>), the
 /// lifetime, and that the token and its authorization are still valid in the database, so a revoked connection stops
-/// at once. Then it checks the user with <see cref="McpUserVerifier{TUser}"/>, cached for a minute per user. A
-/// challenge goes to the MCP scheme, which points the client to the protected resource metadata.
+/// at once. Then it checks the user with <see cref="McpUserVerifier{TUser}"/> and, when the store keeps security
+/// stamps, that the token's <see cref="McpStampHash.ClaimType"/> matches the user's current stamp. The result is cached
+/// for a minute per user and stamp hash. A challenge goes to the MCP scheme, which points the client to the protected
+/// resource metadata.
 /// </summary>
 internal sealed partial class McpBearerHandler<TUser>(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -51,7 +56,15 @@ internal sealed partial class McpBearerHandler<TUser>(
             return AuthenticateResult.Fail("The access token has no subject.");
         }
 
-        if (!await cache.IsAllowedAsync(subject, () => CheckAsync(subject)).ConfigureAwait(false))
+        var users = Context.RequestServices.GetRequiredService<UserManager<TUser>>();
+        var stampHash = result.Principal.GetClaim(McpStampHash.ClaimType);
+        if (users.SupportsUserSecurityStamp && string.IsNullOrEmpty(stampHash))
+        {
+            LogRefused(Logger, "no security stamp hash in the token");
+            return AuthenticateResult.Fail("The access token has no security stamp hash.");
+        }
+
+        if (!await cache.IsAllowedAsync(subject, stampHash ?? "", () => CheckAsync(users, subject, stampHash)).ConfigureAwait(false))
         {
             return AuthenticateResult.Fail("The user may no longer use this connection.");
         }
@@ -59,13 +72,18 @@ internal sealed partial class McpBearerHandler<TUser>(
         return AuthenticateResult.Success(new AuthenticationTicket(result.Principal, Scheme.Name));
     }
 
-    private async Task<bool> CheckAsync(string subject)
+    private async Task<bool> CheckAsync(UserManager<TUser> users, string subject, string? stampHash)
     {
-        var users = Context.RequestServices.GetRequiredService<UserManager<TUser>>();
         var user = await users.FindByIdAsync(subject).ConfigureAwait(false);
         var reason = user is null
             ? "user not found"
             : await Context.RequestServices.GetRequiredService<McpUserVerifier<TUser>>().CheckAllowedAsync(user).ConfigureAwait(false);
+        if (reason is null && users.SupportsUserSecurityStamp
+            && !McpStampHash.Matches(await users.GetSecurityStampAsync(user!).ConfigureAwait(false), stampHash!))
+        {
+            reason = "security stamp changed";
+        }
+
         if (reason is not null)
         {
             LogRefused(Logger, reason);
@@ -89,8 +107,26 @@ internal sealed partial class McpBearerHandler<TUser>(
 }
 
 /// <summary>
-/// The result of the MCP user check per user id, kept for <see cref="Duration"/> on the app's
-/// <see cref="TimeProvider"/>. A user who loses the role or is deactivated is refused within that time.
+/// The claim that ties an MCP access token to the user's security stamp without holding it: base64url of the
+/// SHA-256 of the stamp. Access tokens are signed, not encrypted, so anyone holding one can read it.
+/// </summary>
+internal static class McpStampHash
+{
+    public const string ClaimType = "appkit_mcp_sh";
+
+    public static string Compute(string stamp) =>
+        Base64UrlEncoder.Encode(SHA256.HashData(Encoding.UTF8.GetBytes(stamp)));
+
+    /// <summary>Whether <paramref name="hash"/> is the hash of <paramref name="stamp"/>, compared in constant time.</summary>
+    public static bool Matches(string? stamp, string hash) =>
+        stamp is not null
+        && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Compute(stamp)), Encoding.UTF8.GetBytes(hash));
+}
+
+/// <summary>
+/// The result of the MCP user check per user id and stamp hash, kept for <see cref="Duration"/> on the app's
+/// <see cref="TimeProvider"/>. A user who loses the role, is deactivated or gets a new security stamp is refused
+/// within that time.
 /// </summary>
 internal sealed class McpUserCheckCache(TimeProvider time)
 {
@@ -99,12 +135,13 @@ internal sealed class McpUserCheckCache(TimeProvider time)
     // Only a few admin users ever connect, so a sweep of expired entries now and then keeps this small.
     private const int SweepAbove = 256;
 
-    private readonly ConcurrentDictionary<string, (bool Allowed, DateTimeOffset Expires)> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string UserId, string StampHash), (bool Allowed, DateTimeOffset Expires)> _entries = new();
 
-    public async Task<bool> IsAllowedAsync(string userId, Func<Task<bool>> check)
+    public async Task<bool> IsAllowedAsync(string userId, string stampHash, Func<Task<bool>> check)
     {
+        var key = (userId, stampHash);
         var now = time.GetUtcNow();
-        if (_entries.TryGetValue(userId, out var entry) && entry.Expires > now)
+        if (_entries.TryGetValue(key, out var entry) && entry.Expires > now)
         {
             return entry.Allowed;
         }
@@ -118,12 +155,18 @@ internal sealed class McpUserCheckCache(TimeProvider time)
             }
         }
 
-        _entries[userId] = (allowed, now + Duration);
+        _entries[key] = (allowed, now + Duration);
         return allowed;
     }
 
-    /// <summary>Forgets the user's result, so the next request checks again.</summary>
-    public void Remove(string userId) => _entries.TryRemove(userId, out _);
+    /// <summary>Forgets the user's results, so the next request checks again.</summary>
+    public void Remove(string userId)
+    {
+        foreach (var entry in _entries.Where(e => e.Key.UserId == userId))
+        {
+            _entries.TryRemove(entry);
+        }
+    }
 }
 
 /// <summary>The audience the OpenIddict validation accepts: the MCP endpoint only.</summary>

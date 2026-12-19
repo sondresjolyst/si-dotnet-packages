@@ -165,7 +165,7 @@ A request to the endpoint needs an access token from this server:
 - The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
 - The token and its connection must not be revoked. This is checked in the database on every request, so a revoke takes effect at once.
 - The token must have `content:read`, or the answer is 403.
-- The user must still exist, not be locked out, be active and have `RequiredRole`. This check is cached for one minute per user, so a removed role or a deactivated account stops working within a minute.
+- The user must still exist, not be locked out, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
 
 Without a valid token the answer is 401 with `WWW-Authenticate: Bearer resource_metadata="<resource origin>/.well-known/oauth-protected-resource<resource path>"`. That document (RFC 9728) has `resource` equal to `ResourceUrl` and one `authorization_servers` entry equal to the issuer.
 

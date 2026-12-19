@@ -280,6 +280,62 @@ public sealed class ResourceServerTests
     }
 
     [Fact]
+    public async Task A_security_stamp_change_is_refused_after_the_cache_window()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var disposeHost = host;
+        var (access, _) = await ResourceHost.ConnectAsync(host);
+        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
+
+        // A password change or "sign out everywhere" rotates the stamp.
+        await host.ChangeUserAsync(userId, (users, user) => users.UpdateSecurityStampAsync(user));
+
+        host.Time.Advance(TimeSpan.FromSeconds(61));
+        AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
+    }
+
+    [Fact]
+    public async Task The_access_token_carries_a_hash_of_the_stamp_and_not_the_stamp()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var disposeHost = host;
+        var (access, _) = await ResourceHost.ConnectAsync(host);
+        string stamp;
+        using (var scope = host.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<McpTestUser>>();
+            stamp = await users.GetSecurityStampAsync((await users.FindByIdAsync(userId))!);
+        }
+
+        var jwt = new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(access);
+
+        Assert.Equal(
+            Microsoft.AspNetCore.WebUtilities.Base64UrlTextEncoder.Encode(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(stamp))),
+            jwt.GetClaim("appkit_mcp_sh").Value);
+        Assert.DoesNotContain(jwt.Claims, c => c.Value.Contains(stamp, StringComparison.Ordinal));
+        Assert.False(jwt.TryGetClaim("AspNet.Identity.SecurityStamp", out _));
+    }
+
+    [Fact]
+    public async Task An_access_token_without_the_stamp_hash_is_refused()
+    {
+        var (host, _) = await StartWithAdminAsync(services: s => s.AddOpenIddict().AddServer(server =>
+            server.AddEventHandler<ProcessSignInContext>(b => b
+                .UseInlineHandler(context =>
+                {
+                    context.AccessTokenPrincipal?.RemoveClaims("appkit_mcp_sh");
+                    return ValueTask.CompletedTask;
+                })
+                .SetOrder(OpenIddictServerHandlers.PrepareAccessTokenPrincipal.Descriptor.Order + 1))));
+        await using var disposeHost = host;
+        var (access, _) = await ResourceHost.ConnectAsync(host);
+        Assert.False(new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(access).TryGetClaim("appkit_mcp_sh", out _));
+
+        AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
+    }
+
+    [Fact]
     public async Task An_mcp_token_is_refused_by_the_connections_api()
     {
         var (host, _) = await StartWithAdminAsync();

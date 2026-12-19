@@ -402,7 +402,8 @@ internal sealed class RequireContentScope : IOpenIddictServerHandler<ValidateAut
 /// Fixes what an authorization grants, whatever the sign-in put on the principal: the MCP endpoint as the only
 /// resource, so access tokens carry it as their audience, offline_access, so the client gets a refresh token,
 /// and the user's current security stamp. The stamp claim has no destination, so it stays inside the encrypted
-/// code and refresh token and never reaches an access token. The token endpoint compares it later.
+/// code and refresh token and never reaches an access token. The token endpoint compares it later. The access token
+/// gets <see cref="McpStampHash.ClaimType"/> instead, a hash of the stamp that the MCP endpoint compares.
 /// </summary>
 internal sealed class AttachMcpGrant<TUser>(UserManager<TUser> users, IOptions<AppKitMcpOptions> options)
     : IOpenIddictServerHandler<ProcessSignInContext>
@@ -429,9 +430,13 @@ internal sealed class AttachMcpGrant<TUser>(UserManager<TUser> users, IOptions<A
 
         // SetClaim replaces any claim of this type, together with any destination the sign-in gave it.
         var stampType = users.Options.ClaimsIdentity.SecurityStampClaimType;
-        context.Principal.SetClaim(stampType, users.SupportsUserSecurityStamp
-            ? await users.GetSecurityStampAsync(user).ConfigureAwait(false)
-            : null);
+        var stamp = users.SupportsUserSecurityStamp ? await users.GetSecurityStampAsync(user).ConfigureAwait(false) : null;
+        context.Principal.SetClaim(stampType, stamp);
+
+        // The access token gets a hash of the stamp instead, so the MCP endpoint sees a stamp change without the
+        // readable token holding the stamp itself.
+        context.Principal.SetClaim(McpStampHash.ClaimType, stamp is null ? null : McpStampHash.Compute(stamp));
+        context.Principal.FindFirst(McpStampHash.ClaimType)?.SetDestinations(Destinations.AccessToken);
     }
 }
 
