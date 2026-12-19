@@ -39,29 +39,43 @@ The package depends on `SjolystInnovation.AppKit.Auth`.
 
 Between the two, the cookie scheme `AppKitMcp.Flow` holds the user id and security stamp for 15 minutes. It is sent only to paths under `/oauth`. Both forms have antiforgery tokens. Call `MapAppKitMcpOAuth` after `UseAuthentication()`.
 
+`MapAppKitMcpOAuth` returns the group that holds the authorize endpoint and both pages. The group allows anonymous users, so a fallback authorization policy does not block them. Add conventions to it, such as rate limiting:
+
+```csharp
+app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
+```
+
+A request must ask for `content:read` or `content:write`. A request for neither is refused with `invalid_scope`.
+
+### Two-step sign-in
+
+The pages have no second step. An account with two-step sign-in turned on (`UserManager.GetTwoFactorEnabledAsync`) cannot connect a client. After a correct password it sees a page that says so, and it gets no flow cookie. Use an admin account without two-step sign-in to connect.
+
 The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise.
 
 ### Text overrides
 
-A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{client}`, `{site}` and `{host}` are filled in where the table shows them.
+A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` in whole minutes, `{client}` is the client's name and `{host}` is the host the user returns to.
 
 | Key | Norwegian default |
 | --- | --- |
-| `LoginTitle` | Logg inn for å koble til |
+| `LoginTitle` | Logg inn på {site} |
+| `LoginIntro` | Bruk admin-kontoen din. |
 | `LoginEmail` | E-post |
 | `LoginPassword` | Passord |
 | `LoginButton` | Logg inn |
-| `LoginError` | Feil e-post eller passord. |
-| `LoginLocked` | Kontoen er låst en stund etter for mange forsøk. Prøv igjen senere. |
+| `LoginError` | E-posten eller passordet er feil. Prøv igjen. |
+| `LoginLocked` | Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter. |
 | `NotAllowedTitle` | Ingen tilgang |
-| `NotAllowed` | Denne kontoen har ikke tilgang til å koble til. |
+| `NotAllowed` | Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto. |
+| `TwoFactorNotSupported` | Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}. |
 | `ConsentTitle` | {client} vil koble seg til {site} |
-| `ConsentBody` | Den får lese innholdet og lage og endre utkast. Den kan ikke publisere eller slette noe. |
-| `ConsentBodyReadOnly` | Den får lese innholdet. Den kan ikke endre, publisere eller slette noe. |
-| `ConsentRedirect` | Du sendes tilbake til {host}. |
+| `ConsentBody` | {client} kan lese innholdet, lage utkast og endre dem. Den kan ikke publisere eller slette noe. Det gjør du selv i admin. |
+| `ConsentBodyReadOnly` | {client} kan lese innholdet. Den kan ikke endre, publisere eller slette noe. |
+| `ConsentRedirect` | Etterpå kommer du tilbake til {host}. |
 | `ConsentAllow` | Gi tilgang |
 | `ConsentCancel` | Avbryt |
 | `BadRequestTitle` | Lenken virker ikke |
-| `BadRequest` | Start tilkoblingen på nytt fra appen du vil koble til. |
+| `BadRequest` | Gå tilbake til appen, og koble til på nytt. |
 
 `ConsentBodyReadOnly` is shown when the client asks only for `content:read`.

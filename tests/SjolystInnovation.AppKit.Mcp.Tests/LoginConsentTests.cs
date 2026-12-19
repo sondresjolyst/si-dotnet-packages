@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
@@ -94,6 +96,20 @@ public sealed partial class LoginConsentTests
         return (await scope.ServiceProvider.GetRequiredService<UserManager<McpTestUser>>().FindByIdAsync(id))!;
     }
 
+    private const string StrictCsp =
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+    /// <summary>The headers of a page whose forms may only post to this site.</summary>
+    private static void AssertStrictPage(HttpResponseMessage response)
+    {
+        AssertPageHeaders(response);
+        Assert.Equal(StrictCsp, response.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    private static bool SetsFlowCookie(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var cookies)
+        && cookies.Any(c => c.StartsWith(".AppKitMcp.Flow=", StringComparison.Ordinal));
+
     private static void AssertPageHeaders(HttpResponseMessage response)
     {
         Assert.Equal("text/html", response.Content.Headers.ContentType!.MediaType);
@@ -133,10 +149,11 @@ public sealed partial class LoginConsentTests
         var response = await browser.GetAsync(LoginUrl(NewAuthorizeUrl()));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        AssertPageHeaders(response);
+        AssertStrictPage(response);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("<html lang=\"no\">", html, StringComparison.Ordinal);
-        Assert.Contains("Logg inn for å koble til", html, StringComparison.Ordinal);
+        Assert.Contains("Bruk admin-kontoen din.", html, StringComparison.Ordinal);
+        Assert.Contains("Logg inn på localhost", html, StringComparison.Ordinal);
         Assert.Contains(">Logg inn</button>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
         Assert.NotEmpty(Token(html));
@@ -153,7 +170,7 @@ public sealed partial class LoginConsentTests
 
         var html = await (await browser.GetAsync(LoginUrl(NewAuthorizeUrl()))).Content.ReadAsStringAsync();
 
-        Assert.Contains("Logg inn for å koble til", html, StringComparison.Ordinal);
+        Assert.Contains("Logg inn på localhost", html, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -169,7 +186,7 @@ public sealed partial class LoginConsentTests
         var html = await (await browser.GetAsync(LoginUrl(NewAuthorizeUrl()))).Content.ReadAsStringAsync();
 
         Assert.Contains("<html lang=\"en\">", html, StringComparison.Ordinal);
-        Assert.Contains("Sign in to connect", html, StringComparison.Ordinal);
+        Assert.Contains("Sign in to localhost", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Logg inn", html, StringComparison.Ordinal);
     }
 
@@ -188,7 +205,7 @@ public sealed partial class LoginConsentTests
         var en = await (await english.GetAsync(LoginUrl(NewAuthorizeUrl()))).Content.ReadAsStringAsync();
 
         Assert.Contains(">Fortsett</button>", no, StringComparison.Ordinal);
-        Assert.Contains("Logg inn for å koble til", no, StringComparison.Ordinal);
+        Assert.Contains("Logg inn på localhost", no, StringComparison.Ordinal);
         Assert.Contains(">Fortsett</button>", en, StringComparison.Ordinal);
         Assert.Contains("Sign in to Example", en, StringComparison.Ordinal);
     }
@@ -225,7 +242,7 @@ public sealed partial class LoginConsentTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         AssertPageHeaders(response);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("Feil e-post eller passord.", html, StringComparison.Ordinal);
+        Assert.Contains("E-posten eller passordet er feil. Prøv igjen.", html, StringComparison.Ordinal);
         Assert.Contains("value=\"admin@example.com\"", html, StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("Set-Cookie") && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".AppKitMcp.Flow=", StringComparison.Ordinal)));
         Assert.Equal(1, (await UserAsync(host, userId)).AccessFailedCount);
@@ -241,7 +258,7 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, NewAuthorizeUrl(), email: "nobody@example.com");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("Feil e-post eller passord.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains("E-posten eller passordet er feil. Prøv igjen.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -260,7 +277,7 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, url);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("Kontoen er låst en stund etter for mange forsøk. Prøv igjen senere.",
+        Assert.Contains("Du har skrevet feil passord for mange ganger. Kontoen er låst i 30 minutter.",
             await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.NotNull((await UserAsync(host, userId)).LockoutEnd);
         Assert.False(response.Headers.Contains("Location"));
@@ -277,8 +294,9 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, url);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        AssertStrictPage(response);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("Denne kontoen har ikke tilgang til å koble til.", html, StringComparison.Ordinal);
+        Assert.Contains("Kontoen din kan ikke koble apper til localhost. Logg inn med en annen konto.", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Gi tilgang", html, StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("Set-Cookie") && response.Headers.GetValues("Set-Cookie").Any(c => c.StartsWith(".AppKitMcp.Flow=", StringComparison.Ordinal)));
 
@@ -297,7 +315,7 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, NewAuthorizeUrl());
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Contains("Denne kontoen har ikke tilgang til å koble til.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains("Kontoen din kan ikke koble apper til localhost. Logg inn med en annen konto.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -349,13 +367,14 @@ public sealed partial class LoginConsentTests
     public async Task The_login_page_refuses_a_return_url_that_is_not_the_local_authorize_endpoint(string returnUrl)
     {
         await using var host = await TestHost.StartAsync();
-        using var browser = host.CreateBrowser();
+        using var browser = host.CreateBrowser(Norwegian);
 
         var response = await browser.GetAsync(LoginUrl(returnUrl));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.False(response.Headers.Contains("Location"));
-        AssertPageHeaders(response);
+        AssertStrictPage(response);
+        Assert.Contains("Gå tilbake til appen, og koble til på nytt.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.DoesNotContain("<form", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
@@ -392,6 +411,192 @@ public sealed partial class LoginConsentTests
     public void The_return_url_check_follows_the_path_base(string pathBase, string? returnUrl, bool expected) =>
         Assert.Equal(expected, AppKitMcpOAuthEndpoints.IsAuthorizeReturnUrl(new PathString(pathBase), returnUrl));
 
+    [Fact]
+    public async Task A_login_post_with_another_browsers_token_is_refused()
+    {
+        var (host, _) = await StartWithAdminAsync();
+        await using var _host = host;
+        using var attacker = host.CreateBrowser();
+        var attackerToken = Token(await (await attacker.GetAsync(LoginUrl(NewAuthorizeUrl()))).Content.ReadAsStringAsync());
+        using var victim = host.CreateBrowser();
+        var url = NewAuthorizeUrl();
+        await victim.GetAsync(LoginUrl(url));
+
+        var response = await PostFormAsync(victim, "/oauth/login",
+        [
+            new("__RequestVerificationToken", attackerToken),
+            new("ReturnUrl", url),
+            new("Email", TestHost.AdminEmail),
+            new("Password", TestHost.Password),
+        ]);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("Location"));
+        Assert.False(SetsFlowCookie(response));
+    }
+
+    [Fact]
+    public async Task An_account_with_two_step_sign_in_is_refused_after_the_password_and_gets_no_flow_cookie()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var _host = host;
+        await host.ChangeUserAsync(userId, (users, user) => users.SetTwoFactorEnabledAsync(user, true));
+        using var browser = host.CreateBrowser(Norwegian);
+        var url = NewAuthorizeUrl();
+
+        var response = await SubmitLoginAsync(browser, url);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        AssertStrictPage(response);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til localhost.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<form", html, StringComparison.Ordinal);
+        Assert.False(SetsFlowCookie(response));
+        Assert.Equal(LoginUrl(url), (await browser.GetAsync(url)).Headers.Location!.OriginalString);
+    }
+
+    [Fact]
+    public async Task Two_step_sign_in_with_a_wrong_password_shows_only_the_password_error()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var _host = host;
+        await host.ChangeUserAsync(userId, (users, user) => users.SetTwoFactorEnabledAsync(user, true));
+        using var browser = host.CreateBrowser(Norwegian);
+
+        var html = await (await SubmitLoginAsync(browser, NewAuthorizeUrl(), password: "Wrong-password1")).Content.ReadAsStringAsync();
+
+        Assert.Contains("E-posten eller passordet er feil. Prøv igjen.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("totrinnsinnlogging", html, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(30, "30")]
+    [InlineData(2.5, "3")]
+    [InlineData(0.4, "0")]
+    public void The_lockout_minutes_come_from_identity_rounded(double minutes, string expected)
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Headers.AcceptLanguage = "nb";
+
+        var texts = McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromMinutes(minutes));
+
+        Assert.Equal($"Du har skrevet feil passord for mange ganger. Kontoen er låst i {expected} minutter.", texts[McpTexts.LoginLocked]);
+    }
+
+    [Fact]
+    public void The_english_copy_is_the_approved_text()
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Headers.AcceptLanguage = "en";
+
+        var texts = McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromMinutes(30));
+
+        Assert.Equal("Sign in to Example", texts[McpTexts.LoginTitle]);
+        Assert.Equal("Use your admin account.", texts[McpTexts.LoginIntro]);
+        Assert.Equal("The email or password is wrong. Try again.", texts[McpTexts.LoginError]);
+        Assert.Equal("You entered the wrong password too many times. The account is locked for 30 minutes.", texts[McpTexts.LoginLocked]);
+        Assert.Equal("Your account cannot connect apps to Example. Sign in with another account.", texts[McpTexts.NotAllowed]);
+        Assert.Equal("Your account uses two-step sign-in. It cannot connect apps to Example.", texts[McpTexts.TwoFactorNotSupported]);
+        Assert.Equal(
+            "Claude can read the content, create drafts and change them. It cannot publish or delete anything. You do that yourself in admin.",
+            texts.Fill(McpTexts.ConsentBody, ("client", "Claude")));
+        Assert.Equal(
+            "Claude can read the content. It cannot change, publish or delete anything.",
+            texts.Fill(McpTexts.ConsentBodyReadOnly, ("client", "Claude")));
+        Assert.Equal("Go back to the app and connect again.", texts[McpTexts.BadRequest]);
+    }
+
+    [Fact]
+    public async Task The_pages_work_under_a_fallback_policy_that_requires_a_signed_in_user()
+    {
+        await using var host = await TestHost.StartAsync(
+            services: s => s.AddAuthorization(o => o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build()),
+            endpoints: app =>
+            {
+                app.MapAppKitMcpOAuth();
+                app.MapGet("/other", () => "other");
+            });
+        await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
+        using var browser = host.CreateBrowser();
+
+        // The policy is in force for the app's own endpoints.
+        Assert.NotEqual(HttpStatusCode.OK, (await browser.GetAsync("/other")).StatusCode);
+
+        var html = await OpenConsentAsync(browser, NewAuthorizeUrl());
+        var response = await DecideAsync(browser, html, "allow");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains("code", Query(response.Headers.Location!));
+    }
+
+    [Fact]
+    public async Task The_endpoints_are_returned_as_one_group_for_host_conventions()
+    {
+        var applied = new List<string>();
+        await using var host = await TestHost.StartAsync(endpoints: app =>
+            ((IEndpointConventionBuilder)app.MapAppKitMcpOAuth()).Add(e => applied.Add(e.DisplayName ?? "")));
+
+        await host.Client.GetAsync(LoginUrl(NewAuthorizeUrl()));
+
+        // The convention reaches each of the five endpoints: login and consent (GET and POST) and authorize.
+        Assert.Equal(5, applied.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Theory]
+    [InlineData("offline_access")]
+    [InlineData(null)]
+    public async Task A_request_without_a_content_scope_is_refused_with_invalid_scope(string? scope)
+    {
+        var (host, _) = await StartWithAdminAsync();
+        await using var _host = host;
+        using var browser = host.CreateBrowser();
+        var parameters = TestHost.AuthorizeParameters(TestHost.Pkce().Challenge);
+        parameters["scope"] = scope;
+
+        var response = await browser.GetAsync(TestHost.AuthorizeUrl(parameters));
+
+        // OpenIddict answers a rejected request with its own 400 page, as for the other request checks.
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("Location"));
+        Assert.Contains("invalid_scope", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/oauth/./consent")]
+    [InlineData("/oauth/../consent")]
+    [InlineData("/oauth/consent/..")]
+    [InlineData("/oauth/consent/.")]
+    public void A_consent_path_with_dot_segments_is_refused(string path)
+    {
+        var options = AppKitMcpOptionsTests.Valid();
+        options.ConsentPath = path;
+
+        Assert.Contains(AppKitMcpOptions.Validate(options, isDevelopment: true), p => p.Contains("ConsentPath", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("/./login")]
+    [InlineData("/oauth/../login")]
+    [InlineData("/oauth/..")]
+    public void A_login_path_with_dot_segments_is_refused(string path)
+    {
+        var options = AppKitMcpOptionsTests.Valid();
+        options.LoginPath = path;
+
+        Assert.Contains(AppKitMcpOptions.Validate(options, isDevelopment: true), p => p.Contains("LoginPath", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("/oauth/sign.in")]
+    [InlineData("/connect/sign-in")]
+    public void A_login_path_with_a_dot_inside_a_segment_is_fine(string path)
+    {
+        var options = AppKitMcpOptionsTests.Valid();
+        options.LoginPath = path;
+
+        Assert.Empty(AppKitMcpOptions.Validate(options, isDevelopment: true));
+    }
+
     // ---- Consent ----
 
     [Fact]
@@ -406,8 +611,8 @@ public sealed partial class LoginConsentTests
 
         Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co vil koble seg til Altinnendata", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Den får lese innholdet og lage og endre utkast. Den kan ikke publisere eller slette noe.", html, StringComparison.Ordinal);
-        Assert.Contains("Du sendes tilbake til claude.ai.", html, StringComparison.Ordinal);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co kan lese innholdet, lage utkast og endre dem. Den kan ikke publisere eller slette noe. Det gjør du selv i admin.", html, StringComparison.Ordinal);
+        Assert.Contains("Etterpå kommer du tilbake til claude.ai.", html, StringComparison.Ordinal);
         Assert.Contains(">Gi tilgang</button>", html, StringComparison.Ordinal);
         Assert.Contains(">Avbryt</button>", html, StringComparison.Ordinal);
     }
@@ -422,7 +627,7 @@ public sealed partial class LoginConsentTests
         var html = await OpenConsentAsync(browser, NewAuthorizeUrl());
 
         Assert.Contains("Claude wants to connect to Example", html, StringComparison.Ordinal);
-        Assert.Contains("You will be sent back to claude.ai.", html, StringComparison.Ordinal);
+        Assert.Contains("Afterwards you return to claude.ai.", html, StringComparison.Ordinal);
         Assert.Contains(">Allow</button>", html, StringComparison.Ordinal);
         Assert.Contains(">Cancel</button>", html, StringComparison.Ordinal);
     }
@@ -464,8 +669,8 @@ public sealed partial class LoginConsentTests
 
         var html = await OpenConsentAsync(browser, NewAuthorizeUrl(scope: "content:read"));
 
-        Assert.Contains("Den får lese innholdet. Den kan ikke endre, publisere eller slette noe.", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("lage og endre utkast", html, StringComparison.Ordinal);
+        Assert.Contains("Claude kan lese innholdet. Den kan ikke endre, publisere eller slette noe.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("lage utkast", html, StringComparison.Ordinal);
     }
 
     [Fact]

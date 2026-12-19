@@ -169,6 +169,7 @@ public sealed class AppKitMcpOptions
         && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')
         && !path.Contains("//", StringComparison.Ordinal)
         && !path.EndsWith('/')
+        && !path.Split('/').Any(segment => segment is "." or "..")
         && !string.Equals(path, AppKitMcpOAuthEndpoints.AuthorizePath, StringComparison.OrdinalIgnoreCase)
         && !string.Equals(path, AppKitMcpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase);
 

@@ -73,7 +73,7 @@ public static partial class AppKitMcpOAuthEndpoints
     private static McpPageResult LoginPage(HttpContext http, IOptions<AppKitMcpOptions> options, IAntiforgery antiforgery)
     {
         var settings = options.Value;
-        var texts = McpTexts.For(http, settings);
+        var texts = Texts(http, settings);
         var returnUrl = Single(http.Request.Query[ReturnUrlField]);
         if (!IsAuthorizeReturnUrl(http.Request.PathBase, returnUrl))
         {
@@ -88,7 +88,7 @@ public static partial class AppKitMcpOAuthEndpoints
         HttpContext http, IOptions<AppKitMcpOptions> options, IAntiforgery antiforgery, IMcpInteraction interaction)
     {
         var settings = options.Value;
-        var texts = McpTexts.For(http, settings);
+        var texts = Texts(http, settings);
         var site = SiteName(settings);
         if (!http.Request.HasFormContentType || !await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false))
         {
@@ -108,6 +108,7 @@ public static partial class AppKitMcpOAuthEndpoints
         {
             McpLoginOutcome.SignedIn => Results.Redirect(returnUrl!),
             McpLoginOutcome.NotAllowed => McpPages.NotAllowed(texts, site),
+            McpLoginOutcome.TwoFactorEnabled => McpPages.TwoFactorNotSupported(texts, site),
             _ => McpPages.Login(texts, site, http.Request.PathBase + settings.LoginPath, returnUrl!,
                 antiforgery.GetAndStoreTokens(http), email,
                 texts[outcome == McpLoginOutcome.LockedOut ? McpTexts.LoginLocked : McpTexts.LoginError]),
@@ -121,7 +122,7 @@ public static partial class AppKitMcpOAuthEndpoints
         var request = http.GetOpenIddictServerRequest();
         if (request is null)
         {
-            return McpPages.BadRequest(McpTexts.For(http, settings), SiteName(settings));
+            return McpPages.BadRequest(Texts(http, settings), SiteName(settings));
         }
 
         var fields = RequestFields(http.Request.Query);
@@ -135,7 +136,7 @@ public static partial class AppKitMcpOAuthEndpoints
         var host = redirect.IsDefaultPort ? redirect.IdnHost : redirect.IdnHost + ":" + redirect.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var origin = redirect.Scheme + "://" + host;
         return McpPages.Consent(
-            McpTexts.For(http, settings),
+            Texts(http, settings),
             SiteName(settings),
             http.Request.PathBase + settings.ConsentPath,
             await interaction.ClientNameAsync(request.ClientId!, http.RequestAborted).ConfigureAwait(false),
@@ -153,14 +154,14 @@ public static partial class AppKitMcpOAuthEndpoints
         var request = http.GetOpenIddictServerRequest();
         if (request is null || !http.Request.HasFormContentType || !await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false))
         {
-            return McpPages.BadRequest(McpTexts.For(http, settings), SiteName(settings));
+            return McpPages.BadRequest(Texts(http, settings), SiteName(settings));
         }
 
         var form = await http.Request.ReadFormAsync(http.RequestAborted).ConfigureAwait(false);
         var decision = Single(form[DecisionField]);
         if (decision is not ("allow" or "deny"))
         {
-            return McpPages.BadRequest(McpTexts.For(http, settings), SiteName(settings));
+            return McpPages.BadRequest(Texts(http, settings), SiteName(settings));
         }
 
         var userId = await interaction.FlowUserAsync(http).ConfigureAwait(false);
@@ -204,6 +205,10 @@ public static partial class AppKitMcpOAuthEndpoints
         return http.Request.PathBase + settings.LoginPath + QueryString.Create(ReturnUrlField, returnUrl);
     }
 
+    private static McpTexts Texts(HttpContext http, AppKitMcpOptions settings) =>
+        McpTexts.For(http, settings, SiteName(settings),
+            http.RequestServices.GetRequiredService<IOptions<IdentityOptions>>().Value.Lockout.DefaultLockoutTimeSpan);
+
     private static string? Single(StringValues values) => values.Count == 1 ? values[0] : null;
 
     internal static string SiteName(AppKitMcpOptions settings) =>
@@ -220,6 +225,7 @@ internal enum McpLoginOutcome
     WrongCredentials,
     LockedOut,
     NotAllowed,
+    TwoFactorEnabled,
 }
 
 /// <summary>The scopes a consent can grant.</summary>
@@ -257,22 +263,18 @@ internal sealed partial class McpInteraction<TUser>(
     UserManager<TUser> users,
     SignInManager<TUser> signIn,
     McpUserVerifier<TUser> verifier,
+    McpDummyPassword<TUser> dummy,
     IOpenIddictApplicationManager applications,
     IOpenIddictAuthorizationManager authorizations,
     ILogger<McpInteraction<TUser>> logger) : IMcpInteraction
     where TUser : class
 {
-    // A hash to check a password against when the email is unknown, so such an attempt takes about as long as
-    // one for a real account. It is made once per process with the app's own password hasher.
-    private static string? s_dummyHash;
-    private static readonly TUser? s_dummyUser = NewUser();
-
     public async Task<McpLoginOutcome> PasswordSignInAsync(HttpContext http, string email, string password)
     {
         var user = email.Length == 0 ? null : await users.FindByEmailAsync(email).ConfigureAwait(false);
         if (user is null)
         {
-            SpendPasswordCheck(password);
+            dummy.Verify(users.PasswordHasher, password);
             LogLogin(logger, "unknown email");
             return McpLoginOutcome.WrongCredentials;
         }
@@ -290,6 +292,14 @@ internal sealed partial class McpInteraction<TUser>(
             // same answer as a wrong password and tells nothing about the account.
             LogLogin(logger, result.IsNotAllowed ? "sign-in not allowed" : "wrong password");
             return McpLoginOutcome.WrongCredentials;
+        }
+
+        // The pages have no second step, so an account that uses two-step sign-in may not connect a client with its
+        // password alone.
+        if (users.SupportsUserTwoFactor && await users.GetTwoFactorEnabledAsync(user).ConfigureAwait(false))
+        {
+            LogLogin(logger, "two-step sign-in enabled");
+            return McpLoginOutcome.TwoFactorEnabled;
         }
 
         if (await verifier.CheckAllowedAsync(user).ConfigureAwait(false) is { } reason)
@@ -371,15 +381,47 @@ internal sealed partial class McpInteraction<TUser>(
         return new ClaimsPrincipal(identity);
     }
 
-    private void SpendPasswordCheck(string password)
+    [LoggerMessage(Level = LogLevel.Information, Message = "MCP login: {Outcome}")]
+    private static partial void LogLogin(ILogger logger, string outcome);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "MCP connect flow ended: {Reason}")]
+    private static partial void LogFlowEnded(ILogger logger, string reason);
+}
+
+/// <summary>Forces a singleton to be built when the endpoints are mapped.</summary>
+internal interface IMcpStartupWork;
+
+/// <summary>
+/// A password hash to check a password against when the email is unknown, so such an attempt takes about as long as
+/// one for a real account. It is made with the app's own password hasher when the endpoints are mapped, so the first
+/// unknown email takes as long as later ones. Without a parameterless <typeparamref name="TUser"/> constructor there
+/// is no dummy user, and the check is skipped.
+/// </summary>
+internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
+    where TUser : class
+{
+    private readonly TUser? _user;
+    private readonly string? _hash;
+
+    public McpDummyPassword(IServiceScopeFactory scopes)
     {
-        if (s_dummyUser is null)
+        _user = NewUser();
+        if (_user is null)
         {
             return;
         }
 
-        s_dummyHash ??= users.PasswordHasher.HashPassword(s_dummyUser, Guid.NewGuid().ToString("N"));
-        users.PasswordHasher.VerifyHashedPassword(s_dummyUser, s_dummyHash, password);
+        using var scope = scopes.CreateScope();
+        _hash = scope.ServiceProvider.GetRequiredService<IPasswordHasher<TUser>>()
+            .HashPassword(_user, Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)));
+    }
+
+    public void Verify(IPasswordHasher<TUser> hasher, string password)
+    {
+        if (_user is not null && _hash is not null)
+        {
+            hasher.VerifyHashedPassword(_user, _hash, password);
+        }
     }
 
     private static TUser? NewUser()
@@ -393,12 +435,6 @@ internal sealed partial class McpInteraction<TUser>(
             return null;
         }
     }
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "MCP login: {Outcome}")]
-    private static partial void LogLogin(ILogger logger, string outcome);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "MCP connect flow ended: {Reason}")]
-    private static partial void LogFlowEnded(ILogger logger, string reason);
 }
 
 /// <summary>
@@ -524,6 +560,8 @@ internal static class McpInteractionServices
     {
         services.AddAntiforgery();
         services.AddScoped<McpUserVerifier<TUser>>();
+        services.AddSingleton<McpDummyPassword<TUser>>();
+        services.AddSingleton<IMcpStartupWork>(sp => sp.GetRequiredService<McpDummyPassword<TUser>>());
         services.AddScoped<IMcpInteraction, McpInteraction<TUser>>();
         services.AddSingleton<IConfigureOptions<CookieAuthenticationOptions>, McpFlowCookieSetup>();
 

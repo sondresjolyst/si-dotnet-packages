@@ -22,7 +22,8 @@ internal static class McpPages
         string? email = null, string? error = null)
     {
         var body = new StringBuilder();
-        body.Append("<h1>").Append(E(texts[McpTexts.LoginTitle])).Append("</h1>");
+        body.Append("<h1>").Append(E(texts[McpTexts.LoginTitle])).Append("</h1>")
+            .Append("<p class=\"muted\">").Append(E(texts[McpTexts.LoginIntro])).Append("</p>");
         if (error is not null)
         {
             body.Append("<p class=\"error\" role=\"alert\">").Append(E(error)).Append("</p>");
@@ -48,7 +49,7 @@ internal static class McpPages
         var title = texts.Fill(McpTexts.ConsentTitle, ("client", clientName), ("site", siteName));
         var body = new StringBuilder();
         body.Append("<h1>").Append(E(title)).Append("</h1>")
-            .Append("<p>").Append(E(texts[canWrite ? McpTexts.ConsentBody : McpTexts.ConsentBodyReadOnly])).Append("</p>")
+            .Append("<p>").Append(E(texts.Fill(canWrite ? McpTexts.ConsentBody : McpTexts.ConsentBodyReadOnly, ("client", clientName)))).Append("</p>")
             .Append("<p class=\"muted\">").Append(E(texts.Fill(McpTexts.ConsentRedirect, ("host", redirectHost)))).Append("</p>")
             .Append("<form method=\"post\" action=\"").Append(E(action)).Append("\">");
         Hidden(body, tokens.FormFieldName, tokens.RequestToken);
@@ -79,6 +80,9 @@ internal static class McpPages
 
     public static McpPageResult NotAllowed(McpTexts texts, string siteName) =>
         Message(texts, siteName, StatusCodes.Status403Forbidden, McpTexts.NotAllowedTitle, McpTexts.NotAllowed);
+
+    public static McpPageResult TwoFactorNotSupported(McpTexts texts, string siteName) =>
+        Message(texts, siteName, StatusCodes.Status403Forbidden, McpTexts.NotAllowedTitle, McpTexts.TwoFactorNotSupported);
 
     private static void Hidden(StringBuilder html, string name, string? value) =>
         html.Append("<input type=\"hidden\" name=\"").Append(E(name)).Append("\" value=\"").Append(E(value)).Append("\">");

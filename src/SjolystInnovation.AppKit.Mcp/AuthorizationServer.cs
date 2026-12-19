@@ -44,19 +44,24 @@ public static partial class AppKitMcpOAuthEndpoints
     /// authorize endpoint only sees requests from an allowed client with S256 PKCE, an allowed redirect URI, known
     /// scopes and the MCP resource. Without a valid flow cookie it sends the user to the login page with the whole
     /// request in <c>ReturnUrl</c>, and with one to the consent page. The consent path is an authorization endpoint
-    /// too, so OpenIddict checks the request again there before the user decides. Returns the builder of the
-    /// authorize endpoint.
+    /// too, so OpenIddict checks the request again there before the user decides. The endpoints allow anonymous
+    /// users. Returns their group, so the host can add conventions such as <c>RequireRateLimiting</c>.
     /// </summary>
-    public static IEndpointConventionBuilder MapAppKitMcpOAuth(this IEndpointRouteBuilder endpoints)
+    public static RouteGroupBuilder MapAppKitMcpOAuth(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         var options = endpoints.ServiceProvider.GetRequiredService<IOptions<AppKitMcpOptions>>().Value;
-        endpoints.MapGet(options.LoginPath, LoginPage).ExcludeFromDescription();
-        endpoints.MapPost(options.LoginPath, LoginAsync).ExcludeFromDescription();
-        endpoints.MapGet(options.ConsentPath, ConsentPageAsync).ExcludeFromDescription();
-        endpoints.MapPost(options.ConsentPath, ConsentAsync).ExcludeFromDescription();
-        return endpoints.MapMethods(AuthorizePath, [HttpMethods.Get, HttpMethods.Post], AuthorizeAsync)
-            .ExcludeFromDescription();
+        _ = endpoints.ServiceProvider.GetServices<IMcpStartupWork>().ToList();
+
+        // Every page here is for a user who is not signed in to the app, so a fallback policy must not apply.
+        var group = endpoints.MapGroup("");
+        group.AllowAnonymous().ExcludeFromDescription();
+        group.MapGet(options.LoginPath, LoginPage);
+        group.MapPost(options.LoginPath, LoginAsync);
+        group.MapGet(options.ConsentPath, ConsentPageAsync);
+        group.MapPost(options.ConsentPath, ConsentAsync);
+        group.MapMethods(AuthorizePath, [HttpMethods.Get, HttpMethods.Post], AuthorizeAsync);
+        return group;
     }
 }
 
@@ -360,6 +365,33 @@ internal sealed class RequireMcpResource(IOptions<AppKitMcpOptions> options)
             context.Reject(
                 error: Errors.InvalidTarget,
                 description: "The resource parameter must name the MCP endpoint exactly once.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Requires content:read or content:write on an authorize request. A request for neither would grant nothing the
+/// MCP endpoint accepts, so it is refused with invalid_scope instead of reaching the consent page.
+/// </summary>
+internal sealed class RequireContentScope : IOpenIddictServerHandler<ValidateAuthorizationRequestContext>
+{
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<ValidateAuthorizationRequestContext>()
+            .UseSingletonHandler<RequireContentScope>()
+            .SetOrder(OpenIddictServerHandlers.Authentication.ValidateScopePermissions.Descriptor.Order + 500)
+            .SetType(OpenIddictServerHandlerType.Custom)
+            .Build();
+
+    public ValueTask HandleAsync(ValidateAuthorizationRequestContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!context.Request.HasScope(AppKitMcpScopes.ContentRead) && !context.Request.HasScope(AppKitMcpScopes.ContentWrite))
+        {
+            context.Reject(
+                error: Errors.InvalidScope,
+                description: "The scope parameter must include content:read or content:write.");
         }
 
         return ValueTask.CompletedTask;

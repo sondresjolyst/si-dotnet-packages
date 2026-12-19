@@ -12,6 +12,7 @@ namespace SjolystInnovation.AppKit.Mcp;
 internal sealed partial class McpTexts
 {
     public const string LoginTitle = nameof(LoginTitle);
+    public const string LoginIntro = nameof(LoginIntro);
     public const string LoginEmail = nameof(LoginEmail);
     public const string LoginPassword = nameof(LoginPassword);
     public const string LoginButton = nameof(LoginButton);
@@ -19,6 +20,7 @@ internal sealed partial class McpTexts
     public const string LoginLocked = nameof(LoginLocked);
     public const string NotAllowedTitle = nameof(NotAllowedTitle);
     public const string NotAllowed = nameof(NotAllowed);
+    public const string TwoFactorNotSupported = nameof(TwoFactorNotSupported);
     public const string ConsentTitle = nameof(ConsentTitle);
     public const string ConsentBody = nameof(ConsentBody);
     public const string ConsentBodyReadOnly = nameof(ConsentBodyReadOnly);
@@ -30,42 +32,46 @@ internal sealed partial class McpTexts
 
     private static readonly FrozenDictionary<string, string> s_norwegian = new Dictionary<string, string>
     {
-        [LoginTitle] = "Logg inn for å koble til",
+        [LoginTitle] = "Logg inn på {site}",
+        [LoginIntro] = "Bruk admin-kontoen din.",
         [LoginEmail] = "E-post",
         [LoginPassword] = "Passord",
         [LoginButton] = "Logg inn",
-        [LoginError] = "Feil e-post eller passord.",
-        [LoginLocked] = "Kontoen er låst en stund etter for mange forsøk. Prøv igjen senere.",
+        [LoginError] = "E-posten eller passordet er feil. Prøv igjen.",
+        [LoginLocked] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter.",
         [NotAllowedTitle] = "Ingen tilgang",
-        [NotAllowed] = "Denne kontoen har ikke tilgang til å koble til.",
+        [NotAllowed] = "Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto.",
+        [TwoFactorNotSupported] = "Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}.",
         [ConsentTitle] = "{client} vil koble seg til {site}",
-        [ConsentBody] = "Den får lese innholdet og lage og endre utkast. Den kan ikke publisere eller slette noe.",
-        [ConsentBodyReadOnly] = "Den får lese innholdet. Den kan ikke endre, publisere eller slette noe.",
-        [ConsentRedirect] = "Du sendes tilbake til {host}.",
+        [ConsentBody] = "{client} kan lese innholdet, lage utkast og endre dem. Den kan ikke publisere eller slette noe. Det gjør du selv i admin.",
+        [ConsentBodyReadOnly] = "{client} kan lese innholdet. Den kan ikke endre, publisere eller slette noe.",
+        [ConsentRedirect] = "Etterpå kommer du tilbake til {host}.",
         [ConsentAllow] = "Gi tilgang",
         [ConsentCancel] = "Avbryt",
         [BadRequestTitle] = "Lenken virker ikke",
-        [BadRequest] = "Start tilkoblingen på nytt fra appen du vil koble til.",
+        [BadRequest] = "Gå tilbake til appen, og koble til på nytt.",
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private static readonly FrozenDictionary<string, string> s_english = new Dictionary<string, string>
     {
-        [LoginTitle] = "Sign in to connect",
+        [LoginTitle] = "Sign in to {site}",
+        [LoginIntro] = "Use your admin account.",
         [LoginEmail] = "Email",
         [LoginPassword] = "Password",
         [LoginButton] = "Sign in",
-        [LoginError] = "Wrong email or password.",
-        [LoginLocked] = "The account is locked for a while after too many attempts. Try again later.",
+        [LoginError] = "The email or password is wrong. Try again.",
+        [LoginLocked] = "You entered the wrong password too many times. The account is locked for {minutes} minutes.",
         [NotAllowedTitle] = "No access",
-        [NotAllowed] = "This account may not connect.",
+        [NotAllowed] = "Your account cannot connect apps to {site}. Sign in with another account.",
+        [TwoFactorNotSupported] = "Your account uses two-step sign-in. It cannot connect apps to {site}.",
         [ConsentTitle] = "{client} wants to connect to {site}",
-        [ConsentBody] = "It can read the content and create and change drafts. It cannot publish or delete anything.",
-        [ConsentBodyReadOnly] = "It can read the content. It cannot change, publish or delete anything.",
-        [ConsentRedirect] = "You will be sent back to {host}.",
+        [ConsentBody] = "{client} can read the content, create drafts and change them. It cannot publish or delete anything. You do that yourself in admin.",
+        [ConsentBodyReadOnly] = "{client} can read the content. It cannot change, publish or delete anything.",
+        [ConsentRedirect] = "Afterwards you return to {host}.",
         [ConsentAllow] = "Allow",
         [ConsentCancel] = "Cancel",
         [BadRequestTitle] = "This link does not work",
-        [BadRequest] = "Start connecting again from the app you want to connect.",
+        [BadRequest] = "Go back to the app and connect again.",
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>Every text key, for the README and for tests.</summary>
@@ -73,30 +79,31 @@ internal sealed partial class McpTexts
 
     private readonly FrozenDictionary<string, string> _texts;
     private readonly IDictionary<string, string>? _overrides;
+    private readonly (string Name, string Value)[] _values;
 
-    private McpTexts(string language, IDictionary<string, string>? overrides)
+    private McpTexts(string language, IDictionary<string, string>? overrides, (string Name, string Value)[] values)
     {
         Language = language;
         _texts = language == "no" ? s_norwegian : s_english;
         _overrides = overrides;
+        _values = values;
     }
 
     /// <summary><c>no</c> or <c>en</c>, also used as the page's lang attribute.</summary>
     public string Language { get; }
 
-    public string this[string key] =>
-        _overrides is not null && (_overrides.TryGetValue(Language + "." + key, out var text) || _overrides.TryGetValue(key, out text))
-            ? text
-            : _texts[key];
+    /// <summary>The text <paramref name="key"/> with <c>{site}</c> and <c>{minutes}</c> filled in.</summary>
+    public string this[string key] => Fill(key);
 
     /// <summary>
-    /// The text <paramref name="key"/> with each <c>{name}</c> replaced by its value, in one pass, so a value
-    /// that itself contains a placeholder stays as it is.
+    /// The text <paramref name="key"/> with each <c>{name}</c> replaced by its value from <paramref name="values"/>,
+    /// or else <c>{site}</c> and <c>{minutes}</c>. It runs in one pass, so a value that itself contains a
+    /// placeholder stays as it is.
     /// </summary>
     public string Fill(string key, params (string Name, string Value)[] values) =>
-        Placeholder().Replace(this[key], m =>
+        Placeholder().Replace(Raw(key), m =>
         {
-            foreach (var (name, value) in values)
+            foreach (var (name, value) in values.Concat(_values))
             {
                 if (string.Equals(name, m.Groups[1].Value, StringComparison.Ordinal))
                 {
@@ -107,8 +114,22 @@ internal sealed partial class McpTexts
             return m.Value;
         });
 
-    public static McpTexts For(HttpContext http, AppKitMcpOptions options) =>
-        new(PickLanguage(http.Request), options.TextOverrides);
+    private string Raw(string key) =>
+        _overrides is not null && (_overrides.TryGetValue(Language + "." + key, out var text) || _overrides.TryGetValue(key, out text))
+            ? text
+            : _texts[key];
+
+    /// <summary>
+    /// The texts for the request's language. <c>{site}</c> is <paramref name="siteName"/> and <c>{minutes}</c> is
+    /// Identity's lockout time rounded to whole minutes.
+    /// </summary>
+    public static McpTexts For(HttpContext http, AppKitMcpOptions options, string siteName, TimeSpan lockout) =>
+        new(PickLanguage(http.Request), options.TextOverrides,
+        [
+            ("site", siteName),
+            ("minutes", ((long)Math.Round(lockout.TotalMinutes, MidpointRounding.AwayFromZero))
+                .ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ]);
 
     /// <summary>Norwegian when the language the browser prefers most is nb, nn or no, English otherwise.</summary>
     private static string PickLanguage(HttpRequest request)

@@ -73,6 +73,7 @@ public static class McpServiceCollectionExtensions
                     .SetType(OpenIddictServerHandlerType.Custom)
                     .Build());
                 server.AddEventHandler(RequireMcpResource.Descriptor);
+                server.AddEventHandler(RequireContentScope.Descriptor);
                 server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.ProcessSignInContext>()
                     .UseScopedHandler<AttachMcpGrant<TUser>>()
                     .SetOrder(OpenIddictServerHandlers.InferResources.Descriptor.Order + 500)
