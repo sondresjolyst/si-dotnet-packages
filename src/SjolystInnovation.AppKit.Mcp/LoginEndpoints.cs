@@ -111,7 +111,7 @@ public static partial class AppKitMcpOAuthEndpoints
             McpLoginOutcome.TwoFactorEnabled => McpPages.TwoFactorNotSupported(texts, site),
             _ => McpPages.Login(texts, site, http.Request.PathBase + settings.LoginPath, returnUrl!,
                 antiforgery.GetAndStoreTokens(http), email,
-                texts[outcome == McpLoginOutcome.LockedOut ? McpTexts.LoginLocked : McpTexts.LoginError]),
+                outcome == McpLoginOutcome.LockedOut ? texts.Locked : texts[McpTexts.LoginError]),
         };
     }
 

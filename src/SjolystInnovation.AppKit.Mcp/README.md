@@ -86,7 +86,7 @@ The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English
 
 ### Text overrides
 
-A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` in whole minutes, `{client}` is the client's name and `{host}` is the host the user returns to.
+A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` rounded up to whole minutes, at least 1, `{client}` is the client's name and `{host}` is the host the user returns to.
 
 | Key | Norwegian default |
 | --- | --- |
@@ -97,6 +97,7 @@ A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.
 | `LoginButton` | Logg inn |
 | `LoginError` | E-posten eller passordet er feil. Prøv igjen. |
 | `LoginLocked` | Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter. |
+| `LoginLockedOneMinute` | Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt. |
 | `NotAllowedTitle` | Ingen tilgang |
 | `NotAllowed` | Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto. |
 | `TwoFactorNotSupported` | Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}. |
@@ -109,7 +110,7 @@ A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.
 | `BadRequestTitle` | Lenken virker ikke |
 | `BadRequest` | Gå tilbake til appen, og koble til på nytt. |
 
-`ConsentBodyReadOnly` is shown when the client asks only for `content:read`.
+`ConsentBodyReadOnly` is shown when the client asks only for `content:read`. `LoginLockedOneMinute` replaces `LoginLocked` when the lockout is one minute.
 
 ## Configuration
 

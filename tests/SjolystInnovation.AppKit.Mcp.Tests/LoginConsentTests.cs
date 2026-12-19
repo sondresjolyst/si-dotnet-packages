@@ -240,7 +240,7 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, NewAuthorizeUrl(), password: "Wrong-password1");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        AssertPageHeaders(response);
+        AssertStrictPage(response);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("E-posten eller passordet er feil. Prøv igjen.", html, StringComparison.Ordinal);
         Assert.Contains("value=\"admin@example.com\"", html, StringComparison.Ordinal);
@@ -277,6 +277,7 @@ public sealed partial class LoginConsentTests
         var response = await SubmitLoginAsync(browser, url);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        AssertStrictPage(response);
         Assert.Contains("Du har skrevet feil passord for mange ganger. Kontoen er låst i 30 minutter.",
             await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.NotNull((await UserAsync(host, userId)).LockoutEnd);
@@ -470,17 +471,30 @@ public sealed partial class LoginConsentTests
     }
 
     [Theory]
-    [InlineData(30, "30")]
-    [InlineData(2.5, "3")]
-    [InlineData(0.4, "0")]
-    public void The_lockout_minutes_come_from_identity_rounded(double minutes, string expected)
+    [InlineData(20, "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.")]
+    [InlineData(30, "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.")]
+    [InlineData(60, "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.")]
+    [InlineData(90, "Du har skrevet feil passord for mange ganger. Kontoen er låst i 2 minutter.")]
+    [InlineData(1800, "Du har skrevet feil passord for mange ganger. Kontoen er låst i 30 minutter.")]
+    public void The_lockout_minutes_come_from_identity_rounded_up_with_the_singular_for_one(int seconds, string expected)
     {
         var http = new DefaultHttpContext();
         http.Request.Headers.AcceptLanguage = "nb";
 
-        var texts = McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromMinutes(minutes));
+        var texts = McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromSeconds(seconds));
 
-        Assert.Equal($"Du har skrevet feil passord for mange ganger. Kontoen er låst i {expected} minutter.", texts[McpTexts.LoginLocked]);
+        Assert.Equal(expected, texts.Locked);
+    }
+
+    [Theory]
+    [InlineData(30, "You entered the wrong password too many times. The account is locked for 1 minute.")]
+    [InlineData(90, "You entered the wrong password too many times. The account is locked for 2 minutes.")]
+    public void The_english_lockout_text_uses_the_singular_for_one_minute(int seconds, string expected)
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Headers.AcceptLanguage = "en";
+
+        Assert.Equal(expected, McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromSeconds(seconds)).Locked);
     }
 
     [Fact]
@@ -494,7 +508,7 @@ public sealed partial class LoginConsentTests
         Assert.Equal("Sign in to Example", texts[McpTexts.LoginTitle]);
         Assert.Equal("Use your admin account.", texts[McpTexts.LoginIntro]);
         Assert.Equal("The email or password is wrong. Try again.", texts[McpTexts.LoginError]);
-        Assert.Equal("You entered the wrong password too many times. The account is locked for 30 minutes.", texts[McpTexts.LoginLocked]);
+        Assert.Equal("You entered the wrong password too many times. The account is locked for 30 minutes.", texts.Locked);
         Assert.Equal("Your account cannot connect apps to Example. Sign in with another account.", texts[McpTexts.NotAllowed]);
         Assert.Equal("Your account uses two-step sign-in. It cannot connect apps to Example.", texts[McpTexts.TwoFactorNotSupported]);
         Assert.Equal(

@@ -18,6 +18,7 @@ internal sealed partial class McpTexts
     public const string LoginButton = nameof(LoginButton);
     public const string LoginError = nameof(LoginError);
     public const string LoginLocked = nameof(LoginLocked);
+    public const string LoginLockedOneMinute = nameof(LoginLockedOneMinute);
     public const string NotAllowedTitle = nameof(NotAllowedTitle);
     public const string NotAllowed = nameof(NotAllowed);
     public const string TwoFactorNotSupported = nameof(TwoFactorNotSupported);
@@ -39,6 +40,7 @@ internal sealed partial class McpTexts
         [LoginButton] = "Logg inn",
         [LoginError] = "E-posten eller passordet er feil. Prøv igjen.",
         [LoginLocked] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter.",
+        [LoginLockedOneMinute] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.",
         [NotAllowedTitle] = "Ingen tilgang",
         [NotAllowed] = "Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto.",
         [TwoFactorNotSupported] = "Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}.",
@@ -61,6 +63,7 @@ internal sealed partial class McpTexts
         [LoginButton] = "Sign in",
         [LoginError] = "The email or password is wrong. Try again.",
         [LoginLocked] = "You entered the wrong password too many times. The account is locked for {minutes} minutes.",
+        [LoginLockedOneMinute] = "You entered the wrong password too many times. The account is locked for 1 minute.",
         [NotAllowedTitle] = "No access",
         [NotAllowed] = "Your account cannot connect apps to {site}. Sign in with another account.",
         [TwoFactorNotSupported] = "Your account uses two-step sign-in. It cannot connect apps to {site}.",
@@ -80,14 +83,19 @@ internal sealed partial class McpTexts
     private readonly FrozenDictionary<string, string> _texts;
     private readonly IDictionary<string, string>? _overrides;
     private readonly (string Name, string Value)[] _values;
+    private readonly long _lockoutMinutes;
 
-    private McpTexts(string language, IDictionary<string, string>? overrides, (string Name, string Value)[] values)
+    private McpTexts(string language, IDictionary<string, string>? overrides, (string Name, string Value)[] values, long lockoutMinutes)
     {
         Language = language;
         _texts = language == "no" ? s_norwegian : s_english;
         _overrides = overrides;
         _values = values;
+        _lockoutMinutes = lockoutMinutes;
     }
+
+    /// <summary>The lockout text, in the singular when the lockout is one minute.</summary>
+    public string Locked => this[_lockoutMinutes == 1 ? LoginLockedOneMinute : LoginLocked];
 
     /// <summary><c>no</c> or <c>en</c>, also used as the page's lang attribute.</summary>
     public string Language { get; }
@@ -121,15 +129,15 @@ internal sealed partial class McpTexts
 
     /// <summary>
     /// The texts for the request's language. <c>{site}</c> is <paramref name="siteName"/> and <c>{minutes}</c> is
-    /// Identity's lockout time rounded to whole minutes.
+    /// Identity's lockout time rounded up to whole minutes, at least 1, so a short lockout never reads as 0 minutes.
     /// </summary>
-    public static McpTexts For(HttpContext http, AppKitMcpOptions options, string siteName, TimeSpan lockout) =>
-        new(PickLanguage(http.Request), options.TextOverrides,
-        [
-            ("site", siteName),
-            ("minutes", ((long)Math.Round(lockout.TotalMinutes, MidpointRounding.AwayFromZero))
-                .ToString(System.Globalization.CultureInfo.InvariantCulture)),
-        ]);
+    public static McpTexts For(HttpContext http, AppKitMcpOptions options, string siteName, TimeSpan lockout)
+    {
+        var minutes = Math.Max(1, (long)Math.Ceiling(lockout.TotalMinutes));
+        return new(PickLanguage(http.Request), options.TextOverrides,
+            [("site", siteName), ("minutes", minutes.ToString(System.Globalization.CultureInfo.InvariantCulture))],
+            minutes);
+    }
 
     /// <summary>Norwegian when the language the browser prefers most is nb, nn or no, English otherwise.</summary>
     private static string PickLanguage(HttpRequest request)
