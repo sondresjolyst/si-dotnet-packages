@@ -196,3 +196,9 @@ A tool the token may not use is left out of the tool list and refused when calle
 - `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404.
 
 Both use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
+
+## Account deletion and cleanup
+
+`AddAppKitMcp` registers an `IAccountDataEraser<TUser>`. When AppKit's account deletion runs, it deletes the user's tokens and connections in the same transaction, so a deleted account's clients stop working at once.
+
+A hosted service prunes tokens and connections that are expired, revoked or no longer valid and older than 14 days. It runs when the app starts and once a day after that.

@@ -30,8 +30,9 @@ public static class McpServiceCollectionExtensions
     /// protected resource metadata and the policies in <see cref="AppKitMcpPolicies"/>. On every MCP request the user
     /// is checked again (exists, not locked out, active, has the role), with the result cached for a minute per user.
     /// <paramref name="isActive"/> returns false for a user who may no longer use the app, as in AppKit's
-    /// <c>AddAppKitJwtBearer</c>. Null means every user is active. The default authentication schemes are left as they
-    /// are. Map the endpoints with <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after
+    /// <c>AddAppKitJwtBearer</c>. Null means every user is active. When AppKit deletes an account, the user's tokens and
+    /// connections are deleted in the same transaction. A hosted service prunes old revoked and expired tokens and
+    /// connections daily. The default authentication schemes are left as they are. Map the endpoints with <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after
     /// <c>UseAuthentication()</c>.
     /// </summary>
     public static IServiceCollection AddAppKitMcp<TUser, TContext>(
@@ -54,6 +55,7 @@ public static class McpServiceCollectionExtensions
         services.AddSingleton(new McpUserCheckOptions<TUser> { IsActive = isActive });
         services.AddMcpInteraction<TUser>();
         services.AddMcpResourceServer<TUser>();
+        services.AddMcpMaintenance<TUser>();
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, McpServerOptionsSetup>();
         services.AddOptions<OpenIddictServerAspNetCoreOptions>()
             .Configure<IHostEnvironment>((o, environment) =>
