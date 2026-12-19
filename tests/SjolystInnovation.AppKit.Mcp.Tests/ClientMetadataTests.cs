@@ -60,8 +60,8 @@ public class ClientMetadataTests
         }));
 
     private static CimdClientResolver Resolver(
-        HttpMessageHandler handler, AppKitMcpOptions? options = null, IMemoryCache? cache = null) =>
-        new(new StubFactory(handler), cache ?? new MemoryCache(new MemoryCacheOptions()),
+        HttpMessageHandler handler, AppKitMcpOptions? options = null, CimdCache? cache = null) =>
+        new(new StubFactory(handler), cache ?? new CimdCache(),
             Microsoft.Extensions.Options.Options.Create(options ?? Options()),
             NullLogger<CimdClientResolver>.Instance);
 
@@ -85,7 +85,7 @@ public class ClientMetadataTests
     public async Task Fetches_with_the_named_client()
     {
         var factory = new StubFactory(Json(Doc()));
-        var resolver = new CimdClientResolver(factory, new MemoryCache(new MemoryCacheOptions()),
+        var resolver = new CimdClientResolver(factory, new CimdCache(),
             Microsoft.Extensions.Options.Options.Create(Options()), NullLogger<CimdClientResolver>.Instance);
 
         await resolver.ResolveAsync(ClientId, CancellationToken.None);
@@ -339,29 +339,85 @@ public class ClientMetadataTests
     }
 
     [Fact]
-    public async Task Works_with_a_size_limited_cache()
+    public async Task The_cache_stays_bounded_under_many_failing_client_ids()
     {
-        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 10 });
-        var handler = Json(Doc());
+        using var cache = new CimdCache(sizeLimit: 10);
+        var handler = new StubHandler((r, _) => Task.FromResult(
+            r.RequestUri == new Uri(ClientId)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Doc()) }
+                : new HttpResponseMessage(HttpStatusCode.NotFound)));
         var resolver = Resolver(handler, cache: cache);
 
-        var first = await resolver.ResolveAsync(ClientId, CancellationToken.None);
-        var second = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        for (var i = 0; i < 50; i++)
+        {
+            var failed = await resolver.ResolveAsync($"https://claude.ai/probe/{i}", CancellationToken.None);
+            Assert.NotNull(failed.Error);
+            Assert.True(cache.Cache.Count <= 10, $"Cache grew to {cache.Cache.Count} entries.");
+        }
 
-        Assert.NotNull(first.Client);
-        Assert.NotNull(second.Client);
-        Assert.Equal(1, handler.Calls);
+        // Compaction runs in the background, so retry until the valid client is served from the cache.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        bool isCached;
+        do
+        {
+            var result = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+            Assert.NotNull(result.Client);
+            isCached = cache.Cache.TryGetValue("AppKitMcp.Cimd:" + ClientId, out _);
+            if (!isCached)
+            {
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            }
+        }
+        while (!isCached && DateTime.UtcNow < deadline);
+
+        Assert.True(isCached, "The valid client was never cached.");
+
+        var fetchesSoFar = handler.Calls;
+        var cached = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        Assert.NotNull(cached.Client);
+        Assert.Equal(fetchesSoFar, handler.Calls);
+        Assert.True(cache.Cache.Count <= 10);
     }
 
     [Fact]
-    public async Task Caches_a_failure_in_a_size_limited_cache()
+    public async Task The_host_memory_cache_is_not_used()
     {
-        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 10 });
-        var handler = Json(Doc(), HttpStatusCode.NotFound);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddMemoryCache();
+        services.Configure<AppKitMcpOptions>(o =>
+        {
+            o.AllowedClientHosts.Add("claude.ai");
+            o.AllowedRedirectUris.Add(Callback);
+        });
+        services.AddAppKitMcpClientResolution();
+        services.AddHttpClient(CimdClientResolver.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => Json(Doc()));
+        await using var provider = services.BuildServiceProvider();
 
-        var result = await Resolver(handler, cache: cache).ResolveAsync(ClientId, CancellationToken.None);
+        var result = await provider.GetRequiredService<IMcpClientResolver>()
+            .ResolveAsync(ClientId, CancellationToken.None);
 
-        Assert.NotNull(result.Error);
+        Assert.NotNull(result.Client);
+        var host = (MemoryCache)provider.GetRequiredService<IMemoryCache>();
+        Assert.Equal(0, host.Count);
+        Assert.Equal(1, provider.GetRequiredService<CimdCache>().Cache.Count);
+        Assert.Equal(CimdCache.DefaultSizeLimit, 1000);
+    }
+
+    [Fact]
+    public async Task The_cache_is_disposed_with_the_container()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAppKitMcpClientResolution();
+        CimdCache cache;
+        await using (var provider = services.BuildServiceProvider())
+        {
+            cache = provider.GetRequiredService<CimdCache>();
+        }
+
+        Assert.Throws<ObjectDisposedException>(() => cache.Cache.Set("k", 1, new MemoryCacheEntryOptions { Size = 1 }));
     }
 
     [Fact]

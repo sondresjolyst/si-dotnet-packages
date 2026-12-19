@@ -31,7 +31,7 @@ internal interface IMcpClientResolver
 /// </summary>
 internal sealed partial class CimdClientResolver(
     IHttpClientFactory httpClientFactory,
-    IMemoryCache cache,
+    CimdCache cimdCache,
     IOptions<AppKitMcpOptions> options,
     ILogger<CimdClientResolver> logger) : IMcpClientResolver
 {
@@ -57,7 +57,7 @@ internal sealed partial class CimdClientResolver(
             return McpClientResult.Fail("The client_id is not an allowed client metadata URL.");
         }
 
-        if (cache.TryGetValue(CacheKeyPrefix + clientId, out McpClientResult? cached) && cached is not null)
+        if (cimdCache.Cache.TryGetValue(CacheKeyPrefix + clientId, out McpClientResult? cached) && cached is not null)
         {
             return cached;
         }
@@ -90,8 +90,7 @@ internal sealed partial class CimdClientResolver(
             LogRefused(logger, url.Host, error);
         }
 
-        // Size is set so a host cache with a SizeLimit accepts the entry.
-        cache.Set(CacheKeyPrefix + clientId, result, new MemoryCacheEntryOptions
+        cimdCache.Cache.Set(CacheKeyPrefix + clientId, result, new MemoryCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = client is null ? FailureCacheDuration : CacheDuration,
             Size = 1,
@@ -268,6 +267,23 @@ internal sealed partial class CimdClientResolver(
     private static partial void LogRefused(ILogger logger, string host, string? reason);
 }
 
+/// <summary>
+/// The resolver's own bounded cache. Client ids are caller-chosen, so it is kept apart from the host's
+/// shared <see cref="IMemoryCache"/> and capped by entry count. Every entry has a size of 1.
+/// </summary>
+internal sealed class CimdCache(int sizeLimit = CimdCache.DefaultSizeLimit) : IDisposable
+{
+    public const int DefaultSizeLimit = 1000;
+
+    public MemoryCache Cache { get; } = new(new MemoryCacheOptions
+    {
+        SizeLimit = sizeLimit,
+        CompactionPercentage = 0.25,
+    });
+
+    public void Dispose() => Cache.Dispose();
+}
+
 internal static class ClientMetadataServiceCollectionExtensions
 {
     /// <summary>Registers <see cref="IMcpClientResolver"/> and its locked-down named HttpClient.</summary>
@@ -275,7 +291,7 @@ internal static class ClientMetadataServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.AddMemoryCache();
+        services.TryAddSingleton(_ => new CimdCache());
         services.AddOptions<AppKitMcpOptions>();
         services.AddHttpClient(CimdClientResolver.HttpClientName, c => c.Timeout = CimdClientResolver.DefaultTimeout)
             .ConfigurePrimaryHttpMessageHandler(CimdClientResolver.CreateHandler);
