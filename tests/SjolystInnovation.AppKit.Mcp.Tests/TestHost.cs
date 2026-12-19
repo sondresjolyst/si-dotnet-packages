@@ -19,13 +19,30 @@ using SjolystInnovation.AppKit.Tests;
 
 namespace SjolystInnovation.AppKit.Mcp.Tests;
 
-public class McpTestUser : IdentityUser;
-
-public class McpTestDbContext(DbContextOptions<McpTestDbContext> options) : IdentityDbContext<McpTestUser>(options)
+public class McpTestUser : IdentityUser, IAppKitAccount
 {
+    public string FirstName { get; set; } = "Test";
+
+    public string LastName { get; set; } = "User";
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public bool IsDeleted { get; set; }
+
+    public DateTime? DeletedAt { get; set; }
+
+    /// <summary>The test's stand-in for an app's own "active" flag, read by the isActive function.</summary>
+    public bool Disabled { get; set; }
+}
+
+public class McpTestDbContext(DbContextOptions<McpTestDbContext> options) : IdentityDbContext<McpTestUser>(options), IAuthDbContext
+{
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.AddAppKitRefreshTokens<McpTestUser>();
         builder.UseAppKitMcp();
     }
 }
@@ -97,7 +114,8 @@ internal sealed class TestHost : IAsyncDisposable
         Action<AppKitMcpOptions>? configure = null,
         Action<IServiceCollection>? services = null,
         Action<IEndpointRouteBuilder>? endpoints = null,
-        string environment = "Development")
+        string environment = "Development",
+        Func<McpTestUser, bool>? isActive = null)
     {
         var db = await PostgresDb.CreateAsync();
         try
@@ -121,7 +139,7 @@ internal sealed class TestHost : IAsyncDisposable
             builder.Services.AddSingleton<TimeProvider>(time);
             builder.Services.AddAuthorization();
             builder.Services.AddAppKitIdentity<McpTestUser, McpTestDbContext>();
-            builder.Services.AddAppKitMcp<McpTestUser, McpTestDbContext>(builder.Configuration.GetSection("Mcp"), configure);
+            builder.Services.AddAppKitMcp<McpTestUser, McpTestDbContext>(builder.Configuration.GetSection("Mcp"), configure, isActive);
             builder.Services.RemoveAll<IMcpClientResolver>();
             builder.Services.AddSingleton<IMcpClientResolver>(clients);
             services?.Invoke(builder.Services);

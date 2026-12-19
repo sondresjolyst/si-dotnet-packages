@@ -25,13 +25,20 @@ public static class McpServiceCollectionExtensions
     /// token, the user is checked again: the user must exist, not be locked out, still have
     /// <see cref="AppKitMcpOptions.RequiredRole"/> and still have the security stamp from sign-in (the server records
     /// it in the grant). Identity must be registered for <typeparamref name="TUser"/>. Antiforgery is registered for
-    /// the two forms. The default authentication schemes are left as they are. Map the endpoints with
-    /// <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after <c>UseAuthentication()</c>.
+    /// the two forms. It also registers the resource side: OpenIddict validation for access tokens whose audience is
+    /// <see cref="AppKitMcpOptions.ResourceUrl"/>, the scheme <see cref="AppKitMcpPolicies.AuthenticationScheme"/>, the
+    /// protected resource metadata and the policies in <see cref="AppKitMcpPolicies"/>. On every MCP request the user
+    /// is checked again (exists, not locked out, active, has the role), with the result cached for a minute per user.
+    /// <paramref name="isActive"/> returns false for a user who may no longer use the app, as in AppKit's
+    /// <c>AddAppKitJwtBearer</c>. Null means every user is active. The default authentication schemes are left as they
+    /// are. Map the endpoints with <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after
+    /// <c>UseAuthentication()</c>.
     /// </summary>
     public static IServiceCollection AddAppKitMcp<TUser, TContext>(
         this IServiceCollection services,
         IConfigurationSection section,
-        Action<AppKitMcpOptions>? configure = null)
+        Action<AppKitMcpOptions>? configure = null,
+        Func<TUser, bool>? isActive = null)
         where TUser : IdentityUser
         where TContext : DbContext
     {
@@ -44,8 +51,9 @@ public static class McpServiceCollectionExtensions
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<AppKitMcpOptions>, McpOptionsValidator>();
         services.AddAppKitMcpClientResolution();
-        services.AddSingleton(new McpUserCheckOptions<TUser>());
+        services.AddSingleton(new McpUserCheckOptions<TUser> { IsActive = isActive });
         services.AddMcpInteraction<TUser>();
+        services.AddMcpResourceServer<TUser>();
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, McpServerOptionsSetup>();
         services.AddOptions<OpenIddictServerAspNetCoreOptions>()
             .Configure<IHostEnvironment>((o, environment) =>
