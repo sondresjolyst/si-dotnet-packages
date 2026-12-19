@@ -59,8 +59,9 @@ public class ClientMetadataTests
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
         }));
 
-    private static CimdClientResolver Resolver(HttpMessageHandler handler, AppKitMcpOptions? options = null) =>
-        new(new StubFactory(handler), new MemoryCache(new MemoryCacheOptions()),
+    private static CimdClientResolver Resolver(
+        HttpMessageHandler handler, AppKitMcpOptions? options = null, IMemoryCache? cache = null) =>
+        new(new StubFactory(handler), cache ?? new MemoryCache(new MemoryCacheOptions()),
             Microsoft.Extensions.Options.Options.Create(options ?? Options()),
             NullLogger<CimdClientResolver>.Instance);
 
@@ -141,6 +142,8 @@ public class ClientMetadataTests
     [InlineData("https://evilclaude.ai/oauth/client")]
     [InlineData("http://claude.ai/oauth/client")]
     [InlineData("ftp://claude.ai/oauth/client")]
+    [InlineData("https://claude.ai:8443/oauth/client")]
+    [InlineData("https://claude.ai:80/oauth/client")]
     [InlineData("https://user:pass@claude.ai/oauth/client")]
     [InlineData("https://user@claude.ai/oauth/client")]
     [InlineData("https://claude.ai/oauth/client#frag")]
@@ -320,15 +323,59 @@ public class ClientMetadataTests
     }
 
     [Fact]
-    public async Task Failures_are_not_cached()
+    public async Task A_failed_fetch_is_cached_briefly()
     {
         var handler = Json(Doc(), HttpStatusCode.InternalServerError);
         var resolver = Resolver(handler);
 
-        await resolver.ResolveAsync(ClientId, CancellationToken.None);
-        await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        var first = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        var second = await resolver.ResolveAsync(ClientId, CancellationToken.None);
 
-        Assert.Equal(2, handler.Calls);
+        Assert.NotNull(first.Error);
+        Assert.Equal(first, second);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(TimeSpan.FromMinutes(1), CimdClientResolver.FailureCacheDuration);
+        Assert.Equal(TimeSpan.FromMinutes(10), CimdClientResolver.CacheDuration);
+    }
+
+    [Fact]
+    public async Task Works_with_a_size_limited_cache()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 10 });
+        var handler = Json(Doc());
+        var resolver = Resolver(handler, cache: cache);
+
+        var first = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        var second = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.NotNull(first.Client);
+        Assert.NotNull(second.Client);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Caches_a_failure_in_a_size_limited_cache()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = 10 });
+        var handler = Json(Doc(), HttpStatusCode.NotFound);
+
+        var result = await Resolver(handler, cache: cache).ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.NotNull(result.Error);
+    }
+
+    [Fact]
+    public async Task A_stream_that_fails_mid_body_is_a_refusal()
+    {
+        var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new FailingStream(Encoding.UTF8.GetBytes("{\"client_id\": "))),
+        }));
+
+        var result = await Resolve(handler);
+
+        Assert.Null(result.Client);
+        Assert.Equal("The client metadata document could not be loaded.", result.Error);
     }
 
     [Fact]
@@ -367,15 +414,18 @@ public class ClientMetadataTests
             AllowedRedirectUris = { Callback },
         };
         using var handler = CimdClientResolver.CreateHandler();
+        var resolver = Resolver(handler, options);
+        resolver.RequireDefaultPort = false;
 
-        var result = await Resolver(handler, options).ResolveAsync(clientId, CancellationToken.None);
+        var result = await resolver.ResolveAsync(clientId, CancellationToken.None);
 
         Assert.Null(result.Client);
         Assert.NotNull(result.Error);
         Assert.False(listener.Pending());
     }
 
-    // The real handler against literal private addresses.
+    // The real handler against literal private addresses. The 2 s bound is a weak signal on a LAN where
+    // the address answers quickly. The unit tests on IsPublicAddress and the connect callback carry the proof.
     [Theory]
     [InlineData("127.8.9.10")]
     [InlineData("10.0.0.1")]
@@ -427,6 +477,48 @@ public class ClientMetadataTests
         Assert.IsType<CimdClientResolver>(provider.GetRequiredService<IMcpClientResolver>());
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(CimdClientResolver.HttpClientName);
         Assert.Equal(TimeSpan.FromSeconds(5), client.Timeout);
+    }
+
+    private sealed class FailingStream(byte[] head) : Stream
+    {
+        private bool _sent;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_sent)
+            {
+                throw new IOException("The connection was reset.");
+            }
+
+            _sent = true;
+            var n = Math.Min(count, head.Length);
+            Array.Copy(head, 0, buffer, offset, n);
+            return n;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class UnknownLengthStream(byte[] data) : MemoryStream(data)

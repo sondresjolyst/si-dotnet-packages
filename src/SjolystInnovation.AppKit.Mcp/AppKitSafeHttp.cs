@@ -137,7 +137,8 @@ public static class AppKitSafeHttp
         }
 
         return !(
-            (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) // 2001::/32, Teredo
+            (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0x00 && b[5] == 0x01) // 64:ff9b:1::/48, local-use NAT64
+            || (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) // 2001::/32, Teredo
             || (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) // 2001:db8::/32, documentation
             || (b[0] & 0xFE) == 0xFC // fc00::/7, unique local
             || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) // fe80::/10, link-local

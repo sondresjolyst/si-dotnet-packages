@@ -39,23 +39,27 @@ internal sealed partial class CimdClientResolver(
     public const int MaxBodyBytes = 5 * 1024;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan FailureCacheDuration = TimeSpan.FromMinutes(1);
     private const int MaxClientNameLength = 100;
     private const string CacheKeyPrefix = "AppKitMcp.Cimd:";
 
     /// <summary>Covers the whole fetch, including the body.</summary>
     public TimeSpan Timeout { get; set; } = DefaultTimeout;
 
+    /// <summary>Refuses a client_id with an explicit non-default port. Tests turn it off to reach a local listener.</summary>
+    internal bool RequireDefaultPort { get; set; } = true;
+
     public async Task<McpClientResult> ResolveAsync(string clientId, CancellationToken ct)
     {
         var settings = options.Value;
-        if (!TryParseClientId(clientId, settings, out var url))
+        if (!TryParseClientId(clientId, settings, RequireDefaultPort, out var url))
         {
             return McpClientResult.Fail("The client_id is not an allowed client metadata URL.");
         }
 
-        if (cache.TryGetValue(CacheKeyPrefix + clientId, out McpClientDocument? cached) && cached is not null)
+        if (cache.TryGetValue(CacheKeyPrefix + clientId, out McpClientResult? cached) && cached is not null)
         {
-            return McpClientResult.Ok(cached);
+            return cached;
         }
 
         string? error;
@@ -72,20 +76,27 @@ internal sealed partial class CimdClientResolver(
         {
             (client, error) = (null, "The client metadata document took too long to load.");
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             LogFetchFailed(logger, ex, url.Host);
             (client, error) = (null, "The client metadata document could not be loaded.");
         }
 
+        var result = client is null
+            ? McpClientResult.Fail(error ?? "The client metadata document was refused.")
+            : McpClientResult.Ok(client);
         if (client is null)
         {
             LogRefused(logger, url.Host, error);
-            return McpClientResult.Fail(error ?? "The client metadata document was refused.");
         }
 
-        cache.Set(CacheKeyPrefix + clientId, client, CacheDuration);
-        return McpClientResult.Ok(client);
+        // Size is set so a host cache with a SizeLimit accepts the entry.
+        cache.Set(CacheKeyPrefix + clientId, result, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = client is null ? FailureCacheDuration : CacheDuration,
+            Size = 1,
+        });
+        return result;
     }
 
     /// <summary>The primary handler for the named client: public addresses only, no redirects, no proxy.</summary>
@@ -218,7 +229,7 @@ internal sealed partial class CimdClientResolver(
         }
     }
 
-    private static bool TryParseClientId(string clientId, AppKitMcpOptions settings, out Uri url)
+    private static bool TryParseClientId(string clientId, AppKitMcpOptions settings, bool requireDefaultPort, out Uri url)
     {
         url = null!;
         if (string.IsNullOrEmpty(clientId)
@@ -226,6 +237,7 @@ internal sealed partial class CimdClientResolver(
             || !Uri.TryCreate(clientId, UriKind.Absolute, out var parsed)
             || parsed.Scheme != Uri.UriSchemeHttps
             || parsed.UserInfo.Length > 0
+            || (requireDefaultPort && !parsed.IsDefaultPort)
             || clientId.Contains('@', StringComparison.Ordinal)
             || parsed.AbsolutePath is "" or "/"
             || HasDotSegment(clientId)
