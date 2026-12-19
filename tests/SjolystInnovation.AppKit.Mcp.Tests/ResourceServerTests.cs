@@ -295,6 +295,23 @@ public sealed class ResourceServerTests
     }
 
     [Fact]
+    public async Task After_a_stamp_change_a_new_token_works_and_the_old_one_is_refused()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var disposeHost = host;
+        var (oldAccess, _) = await ResourceHost.ConnectAsync(host);
+        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, oldAccess)).StatusCode);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.UpdateSecurityStampAsync(user));
+        host.Time.Advance(TimeSpan.FromSeconds(61));
+
+        // The new token's check is cached as allowed. The old token's hash must not share that entry.
+        var (newAccess, _) = await ResourceHost.ConnectAsync(host);
+        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, newAccess)).StatusCode);
+        AssertChallenge(await ResourceHost.PostMcpAsync(host, oldAccess));
+    }
+
+    [Fact]
     public async Task The_access_token_carries_a_hash_of_the_stamp_and_not_the_stamp()
     {
         var (host, userId) = await StartWithAdminAsync();
