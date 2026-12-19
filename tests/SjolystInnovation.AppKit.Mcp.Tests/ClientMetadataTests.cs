@@ -220,7 +220,7 @@ public class ClientMetadataTests
     [InlineData(HttpStatusCode.TemporaryRedirect)]
     [InlineData(HttpStatusCode.PermanentRedirect)]
     [InlineData(HttpStatusCode.NotFound)]
-    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.Forbidden)]
     public async Task Refuses_a_response_that_is_not_200(HttpStatusCode status)
     {
         var handler = new StubHandler((_, _) =>
@@ -234,7 +234,59 @@ public class ClientMetadataTests
 
         Assert.Null(result.Client);
         Assert.NotNull(result.Error);
+        Assert.False(result.Unavailable);
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task A_server_error_or_busy_answer_is_unavailable_not_refused(HttpStatusCode status)
+    {
+        var result = await Resolve(Json(Doc(), status));
+
+        Assert.Null(result.Client);
+        Assert.True(result.Unavailable);
+    }
+
+    [Fact]
+    public async Task A_network_error_is_unavailable()
+    {
+        var result = await Resolve(new StubHandler((_, _) => throw new HttpRequestException("down")));
+
+        Assert.Null(result.Client);
+        Assert.True(result.Unavailable);
+    }
+
+    [Fact]
+    public async Task A_timeout_is_unavailable()
+    {
+        var handler = new StubHandler(async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var resolver = Resolver(handler);
+        resolver.Timeout = TimeSpan.FromMilliseconds(50);
+
+        var result = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.True(result.Unavailable);
+    }
+
+    [Fact]
+    public async Task A_client_id_on_a_host_that_is_not_allowed_is_refused_even_when_the_fetch_would_fail()
+    {
+        var handler = new StubHandler((_, _) => throw new HttpRequestException("down"));
+
+        var result = await Resolve(handler, "https://evil.example/client");
+
+        Assert.False(result.Unavailable);
+        Assert.Null(result.Client);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]
@@ -323,9 +375,9 @@ public class ClientMetadataTests
     }
 
     [Fact]
-    public async Task A_failed_fetch_is_cached_briefly()
+    public async Task A_refused_fetch_is_cached_briefly()
     {
-        var handler = Json(Doc(), HttpStatusCode.InternalServerError);
+        var handler = Json(Doc(), HttpStatusCode.NotFound);
         var resolver = Resolver(handler);
 
         var first = await resolver.ResolveAsync(ClientId, CancellationToken.None);
@@ -336,6 +388,21 @@ public class ClientMetadataTests
         Assert.Equal(1, handler.Calls);
         Assert.Equal(TimeSpan.FromMinutes(1), CimdClientResolver.FailureCacheDuration);
         Assert.Equal(TimeSpan.FromMinutes(10), CimdClientResolver.CacheDuration);
+    }
+
+    [Fact]
+    public async Task An_unavailable_fetch_is_cached_only_for_seconds()
+    {
+        var handler = Json(Doc(), HttpStatusCode.ServiceUnavailable);
+        var resolver = Resolver(handler);
+
+        var first = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        var second = await resolver.ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.True(first.Unavailable);
+        Assert.Equal(first, second);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(TimeSpan.FromSeconds(10), CimdClientResolver.UnavailableCacheDuration);
     }
 
     [Fact]

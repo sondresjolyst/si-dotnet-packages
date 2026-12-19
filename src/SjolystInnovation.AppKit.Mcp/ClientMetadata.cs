@@ -11,12 +11,18 @@ namespace SjolystInnovation.AppKit.Mcp;
 /// <summary>A client read from its metadata document. RedirectUris holds only allowlisted URIs.</summary>
 internal sealed record McpClientDocument(string ClientId, string ClientName, IReadOnlyList<string> RedirectUris);
 
-/// <summary>Either a client or the reason it was refused.</summary>
-internal sealed record McpClientResult(McpClientDocument? Client, string? Error)
+/// <summary>
+/// Either a client or the reason it was not resolved. <see cref="Unavailable"/> is true when the document could
+/// not be loaded for a passing reason (network, timeout, 5xx), as opposed to a refusal by policy. The resolver
+/// only reports unavailable for a client_id that passed the local checks (https, allowlisted host, default port).
+/// </summary>
+internal sealed record McpClientResult(McpClientDocument? Client, string? Error, bool Unavailable = false)
 {
     public static McpClientResult Ok(McpClientDocument client) => new(client, null);
 
     public static McpClientResult Fail(string error) => new(null, error);
+
+    public static McpClientResult TemporarilyUnavailable(string error) => new(null, error, Unavailable: true);
 }
 
 /// <summary>Turns a client_id into a trusted client.</summary>
@@ -40,6 +46,7 @@ internal sealed partial class CimdClientResolver(
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan FailureCacheDuration = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan UnavailableCacheDuration = TimeSpan.FromSeconds(10);
     private const int MaxClientNameLength = 100;
     private const string CacheKeyPrefix = "AppKitMcp.Cimd:";
 
@@ -62,11 +69,10 @@ internal sealed partial class CimdClientResolver(
             return cached;
         }
 
-        string? error;
-        McpClientDocument? client;
+        McpClientResult result;
         try
         {
-            (client, error) = await FetchAsync(clientId, url, settings, ct).ConfigureAwait(false);
+            result = await FetchAsync(clientId, url, settings, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -74,25 +80,24 @@ internal sealed partial class CimdClientResolver(
         }
         catch (OperationCanceledException)
         {
-            (client, error) = (null, "The client metadata document took too long to load.");
+            result = McpClientResult.TemporarilyUnavailable("The client metadata document took too long to load.");
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             LogFetchFailed(logger, ex, url.Host);
-            (client, error) = (null, "The client metadata document could not be loaded.");
+            result = McpClientResult.TemporarilyUnavailable("The client metadata document could not be loaded.");
         }
 
-        var result = client is null
-            ? McpClientResult.Fail(error ?? "The client metadata document was refused.")
-            : McpClientResult.Ok(client);
-        if (client is null)
+        if (result.Client is null)
         {
-            LogRefused(logger, url.Host, error);
+            LogRefused(logger, url.Host, result.Error);
         }
 
         cimdCache.Cache.Set(CacheKeyPrefix + clientId, result, new MemoryCacheEntryOptions
         {
-            AbsoluteExpirationRelativeToNow = client is null ? FailureCacheDuration : CacheDuration,
+            AbsoluteExpirationRelativeToNow = result.Client is not null ? CacheDuration
+                : result.Unavailable ? UnavailableCacheDuration
+                : FailureCacheDuration,
             Size = 1,
         });
         return result;
@@ -126,7 +131,11 @@ internal sealed partial class CimdClientResolver(
 
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            return McpClientResult.Fail($"The client metadata URL answered {(int)response.StatusCode}.");
+            var message = $"The client metadata URL answered {(int)response.StatusCode}.";
+            return (int)response.StatusCode >= 500
+                || response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+                ? McpClientResult.TemporarilyUnavailable(message)
+                : McpClientResult.Fail(message);
         }
 
         if (response.Content.Headers.ContentLength > MaxBodyBytes)
