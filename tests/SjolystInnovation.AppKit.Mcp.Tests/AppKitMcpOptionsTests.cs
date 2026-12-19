@@ -4,7 +4,7 @@ namespace SjolystInnovation.AppKit.Mcp.Tests;
 
 public class AppKitMcpOptionsTests
 {
-    private static AppKitMcpOptions Valid() => new()
+    internal static AppKitMcpOptions Valid() => new()
     {
         Issuer = "https://api.example.com",
         ResourceUrl = "https://api.example.com/mcp",

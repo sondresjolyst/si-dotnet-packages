@@ -37,8 +37,16 @@ public sealed class AppKitMcpOptions
     /// <summary>A base64 PFX with an RSA private key and no password. Required outside development.</summary>
     public string? EncryptionCertificate { get; set; }
 
+    /// <summary>The name of the site, shown on the login and consent pages. Defaults to the issuer's host.</summary>
+    public string? SiteName { get; set; }
+
+    /// <summary>The path of the login page. Defaults to <c>/oauth/login</c>.</summary>
     public string LoginPath { get; set; } = "/oauth/login";
 
+    /// <summary>
+    /// The path of the consent page. Defaults to <c>/oauth/consent</c>. It must be under <c>/oauth/</c>, the only
+    /// path the flow cookie is sent to.
+    /// </summary>
     public string ConsentPath { get; set; } = "/oauth/consent";
 
     /// <summary>Replaces the text on the sign-in and consent pages.</summary>
@@ -92,6 +100,18 @@ public sealed class AppKitMcpOptions
             CheckCertificate(o.EncryptionCertificate, nameof(EncryptionCertificate), problems);
         }
 
+        if (!IsPagePath(o.LoginPath))
+        {
+            problems.Add("LoginPath must be a path such as /oauth/login, other than the authorize, token and consent paths.");
+        }
+
+        if (!IsPagePath(o.ConsentPath)
+            || !o.ConsentPath.StartsWith(AppKitMcpOAuthEndpoints.FlowCookiePath + "/", StringComparison.Ordinal)
+            || string.Equals(o.ConsentPath, o.LoginPath, StringComparison.Ordinal))
+        {
+            problems.Add("ConsentPath must be a path under /oauth/, such as /oauth/consent, other than the authorize, token and login paths.");
+        }
+
         if (o.StoredClientGrace < TimeSpan.Zero)
         {
             problems.Add("StoredClientGrace must not be negative.");
@@ -142,6 +162,15 @@ public sealed class AppKitMcpOptions
             problems.Add($"{name} must be a base64 PFX with an RSA private key and no password.");
         }
     }
+
+    private static bool IsPagePath(string? path) =>
+        path is { Length: > 1 }
+        && path[0] == '/'
+        && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')
+        && !path.Contains("//", StringComparison.Ordinal)
+        && !path.EndsWith('/')
+        && !string.Equals(path, AppKitMcpOAuthEndpoints.AuthorizePath, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(path, AppKitMcpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsHttps(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps;

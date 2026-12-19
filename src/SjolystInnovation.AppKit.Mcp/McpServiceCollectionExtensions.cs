@@ -19,10 +19,13 @@ public static class McpServiceCollectionExtensions
     /// A client is identified by its client metadata document on an allowlisted host. Access tokens are signed
     /// JWTs whose audience is <see cref="AppKitMcpOptions.ResourceUrl"/>. The options are bound from
     /// <paramref name="section"/>, then <paramref name="configure"/> runs, and start-up fails when they are invalid.
-    /// Before the token endpoint issues tokens for a code or a refresh token, it checks the user again: the user must
-    /// exist, not be locked out, still have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the grant carries
-    /// still have the security stamp it had at sign-in (the server records it in the grant). Identity must be registered for <typeparamref name="TUser"/>.
-    /// The default authentication schemes are left as they are. Map the authorize endpoint with
+    /// The user signs in on a server-rendered login page and approves the client on a consent page. Between the two,
+    /// the cookie scheme <see cref="AppKitMcpOAuthEndpoints.FlowScheme"/> holds the user id and security stamp for
+    /// 15 minutes. Before the consent page shows and before the token endpoint issues tokens for a code or a refresh
+    /// token, the user is checked again: the user must exist, not be locked out, still have
+    /// <see cref="AppKitMcpOptions.RequiredRole"/> and still have the security stamp from sign-in (the server records
+    /// it in the grant). Identity must be registered for <typeparamref name="TUser"/>. Antiforgery is registered for
+    /// the two forms. The default authentication schemes are left as they are. Map the endpoints with
     /// <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after <c>UseAuthentication()</c>.
     /// </summary>
     public static IServiceCollection AddAppKitMcp<TUser, TContext>(
@@ -42,6 +45,7 @@ public static class McpServiceCollectionExtensions
         services.AddSingleton<IValidateOptions<AppKitMcpOptions>, McpOptionsValidator>();
         services.AddAppKitMcpClientResolution();
         services.AddSingleton(new McpUserCheckOptions<TUser>());
+        services.AddMcpInteraction<TUser>();
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, McpServerOptionsSetup>();
         services.AddOptions<OpenIddictServerAspNetCoreOptions>()
             .Configure<IHostEnvironment>((o, environment) =>
@@ -52,8 +56,8 @@ public static class McpServiceCollectionExtensions
             .AddCore(core => core.UseEntityFrameworkCore().UseDbContext<TContext>())
             .AddServer(server =>
             {
-                server.SetAuthorizationEndpointUris(AppKitMcpOAuthEndpoints.AuthorizePath.TrimStart('/'))
-                    .SetTokenEndpointUris(AppKitMcpOAuthEndpoints.TokenPath.TrimStart('/'));
+                // McpServerOptionsSetup sets the authorization endpoints, the authorize and consent paths.
+                server.SetTokenEndpointUris(AppKitMcpOAuthEndpoints.TokenPath.TrimStart('/'));
                 server.AllowAuthorizationCodeFlow().AllowRefreshTokenFlow();
                 server.RequireProofKeyForCodeExchange();
                 server.RegisterScopes(AppKitMcpScopes.ContentRead, AppKitMcpScopes.ContentWrite);

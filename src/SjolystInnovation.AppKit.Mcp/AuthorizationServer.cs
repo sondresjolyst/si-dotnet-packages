@@ -30,7 +30,7 @@ public static class AppKitMcpScopes
 }
 
 /// <summary>Maps the endpoints of the MCP authorization server.</summary>
-public static class AppKitMcpOAuthEndpoints
+public static partial class AppKitMcpOAuthEndpoints
 {
     /// <summary>The authorize endpoint. OpenIddict validates the request before the mapped endpoint runs.</summary>
     public const string AuthorizePath = "/oauth/authorize";
@@ -39,36 +39,24 @@ public static class AppKitMcpOAuthEndpoints
     public const string TokenPath = "/oauth/token";
 
     /// <summary>
-    /// Maps the authorize endpoint. OpenIddict has already refused an invalid request, so the endpoint only sees
-    /// requests from an allowed client with S256 PKCE, an allowed redirect URI, known scopes and the MCP resource.
-    /// It sends the user to <see cref="AppKitMcpOptions.LoginPath"/> with the whole request in <c>ReturnUrl</c>.
+    /// Maps the authorize endpoint and the login and consent pages at <see cref="AppKitMcpOptions.LoginPath"/> and
+    /// <see cref="AppKitMcpOptions.ConsentPath"/>. OpenIddict has already refused an invalid request, so the
+    /// authorize endpoint only sees requests from an allowed client with S256 PKCE, an allowed redirect URI, known
+    /// scopes and the MCP resource. Without a valid flow cookie it sends the user to the login page with the whole
+    /// request in <c>ReturnUrl</c>, and with one to the consent page. The consent path is an authorization endpoint
+    /// too, so OpenIddict checks the request again there before the user decides. Returns the builder of the
+    /// authorize endpoint.
     /// </summary>
     public static IEndpointConventionBuilder MapAppKitMcpOAuth(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
+        var options = endpoints.ServiceProvider.GetRequiredService<IOptions<AppKitMcpOptions>>().Value;
+        endpoints.MapGet(options.LoginPath, LoginPage).ExcludeFromDescription();
+        endpoints.MapPost(options.LoginPath, LoginAsync).ExcludeFromDescription();
+        endpoints.MapGet(options.ConsentPath, ConsentPageAsync).ExcludeFromDescription();
+        endpoints.MapPost(options.ConsentPath, ConsentAsync).ExcludeFromDescription();
         return endpoints.MapMethods(AuthorizePath, [HttpMethods.Get, HttpMethods.Post], AuthorizeAsync)
             .ExcludeFromDescription();
-    }
-
-    private static async Task<IResult> AuthorizeAsync(HttpContext http, IOptions<AppKitMcpOptions> options)
-    {
-        if (http.GetOpenIddictServerRequest() is null)
-        {
-            return Results.BadRequest();
-        }
-
-        return Results.Redirect(await LoginUrlAsync(http, options.Value.LoginPath));
-    }
-
-    /// <summary>The login URL whose ReturnUrl repeats the authorize request, as a GET with every parameter in the query.</summary>
-    internal static async Task<string> LoginUrlAsync(HttpContext http, string loginPath)
-    {
-        var request = http.Request;
-        var query = HttpMethods.IsPost(request.Method) && request.HasFormContentType
-            ? QueryString.Create(await request.ReadFormAsync(http.RequestAborted).ConfigureAwait(false))
-            : request.QueryString;
-        var returnUrl = request.PathBase + request.Path + query;
-        return request.PathBase + loginPath + QueryString.Create("ReturnUrl", returnUrl);
     }
 }
 
@@ -89,6 +77,12 @@ internal sealed class McpServerOptionsSetup(IOptions<AppKitMcpOptions> mcp, IHos
         // This is an OAuth server for one resource, not an OpenID provider. Without openid in the scope list,
         // it is neither advertised nor accepted.
         options.Scopes.Remove(Scopes.OpenId);
+
+        // The consent page is an authorization endpoint as well, so its GET and its POST carry a request that
+        // OpenIddict has validated, and the POST can sign in or refuse. Metadata names the first one.
+        options.AuthorizationEndpointUris.Clear();
+        options.AuthorizationEndpointUris.Add(new Uri(AppKitMcpOAuthEndpoints.AuthorizePath.TrimStart('/'), UriKind.Relative));
+        options.AuthorizationEndpointUris.Add(new Uri(settings.ConsentPath.TrimStart('/'), UriKind.Relative));
 
         if (environment.IsDevelopment())
         {
@@ -418,14 +412,13 @@ internal sealed class McpUserCheckOptions<TUser>
 }
 
 /// <summary>
-/// Checks the user again before a code or refresh token is turned into tokens. The grant is refused with
-/// invalid_grant when the user is gone, locked out, not active or no longer in the required role, or when the
-/// user store keeps security stamps and the grant has no stamp or one that no longer matches the user's.
+/// Checks the user again before a code or refresh token is turned into tokens, with <see cref="McpUserVerifier{TUser}"/>.
+/// The grant is refused with invalid_grant when the user is gone, locked out, not active or no longer in the
+/// required role, or when the user store keeps security stamps and the grant has no stamp or one that no longer
+/// matches the user's.
 /// </summary>
 internal sealed partial class McpTokenUserCheck<TUser>(
-    UserManager<TUser> users,
-    McpUserCheckOptions<TUser> check,
-    IOptions<AppKitMcpOptions> options,
+    McpUserVerifier<TUser> verifier,
     ILogger<McpTokenUserCheck<TUser>> logger) : IOpenIddictServerHandler<HandleTokenRequestContext>
     where TUser : class
 {
@@ -437,58 +430,12 @@ internal sealed partial class McpTokenUserCheck<TUser>(
             return;
         }
 
-        var reason = await CheckAsync(context.Principal).ConfigureAwait(false);
-        if (reason is not null)
-        {
-            LogRefused(logger, reason);
-            context.Reject(error: Errors.InvalidGrant, description: "The user may no longer use this connection.");
-        }
-    }
-
-    private async Task<string?> CheckAsync(System.Security.Claims.ClaimsPrincipal? principal)
-    {
-        var subject = principal?.GetClaim(Claims.Subject);
-        if (string.IsNullOrEmpty(subject))
-        {
-            return "no subject";
-        }
-
-        var user = await users.FindByIdAsync(subject).ConfigureAwait(false);
+        var (user, reason) = await verifier.CheckAsync(context.Principal).ConfigureAwait(false);
         if (user is null)
         {
-            return "user not found";
+            LogRefused(logger, reason!);
+            context.Reject(error: Errors.InvalidGrant, description: "The user may no longer use this connection.");
         }
-
-        if (await users.IsLockedOutAsync(user).ConfigureAwait(false))
-        {
-            return "user locked out";
-        }
-
-        if (check.IsActive is { } isActive && !isActive(user))
-        {
-            return "user not active";
-        }
-
-        if (!await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
-        {
-            return "user not in the required role";
-        }
-
-        if (users.SupportsUserSecurityStamp)
-        {
-            var stamp = principal!.GetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType);
-            if (stamp is null)
-            {
-                return "no security stamp in the grant";
-            }
-
-            if (!string.Equals(stamp, await users.GetSecurityStampAsync(user).ConfigureAwait(false), StringComparison.Ordinal))
-            {
-                return "security stamp changed";
-            }
-        }
-
-        return null;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "MCP token request refused: {Reason}")]

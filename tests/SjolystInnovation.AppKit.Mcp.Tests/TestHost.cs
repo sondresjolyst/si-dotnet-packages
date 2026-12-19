@@ -154,6 +154,48 @@ internal sealed class TestHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A client that keeps cookies like a browser, talks https to <see cref="Issuer"/> and does not follow redirects.
+    /// It sends <paramref name="language"/> as Accept-Language when given.
+    /// </summary>
+    public HttpClient CreateBrowser(string? language = null)
+    {
+        var client = new HttpClient(new CookieHandler(_app.GetTestServer().CreateHandler())) { BaseAddress = new Uri(Issuer) };
+        if (language is not null)
+        {
+            client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);
+        }
+
+        return client;
+    }
+
+    /// <summary>Stores Set-Cookie answers and sends the matching cookies, with their path and Secure rules.</summary>
+    private sealed class CookieHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        private readonly System.Net.CookieContainer _cookies = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var header = _cookies.GetCookieHeader(uri);
+            if (header.Length > 0)
+            {
+                request.Headers.Add("Cookie", header);
+            }
+
+            var response = await base.SendAsync(request, cancellationToken);
+            if (response.Headers.TryGetValues("Set-Cookie", out var values))
+            {
+                foreach (var value in values)
+                {
+                    _cookies.SetCookies(uri, value);
+                }
+            }
+
+            return response;
+        }
+    }
+
     public const string AdminEmail = "admin@example.com";
     public const string Password = "Password1";
 
