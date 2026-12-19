@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
 using SjolystInnovation.AppKit.Auth;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -32,7 +33,9 @@ public static class McpConnectionEndpoints
     /// Maps <c>GET</c> <paramref name="prefix"/>, which lists the caller's own valid connections as
     /// <c>[{ id, clientName, clientHost, createdAt, lastUsedAt }]</c>, newest first, and <c>DELETE</c>
     /// <paramref name="prefix"/><c>/{id}</c>, which revokes one of the caller's connections and all its tokens (204).
-    /// An unknown id, a revoked connection and another user's connection all give 404. <c>clientHost</c> is the host
+    /// An unknown id, a revoked connection and another user's connection all give 404. When the revoke cannot be saved
+    /// because the connection changed at the same time, even after one retry, the answer is 409 and the client may
+    /// try again. <c>clientHost</c> is the host
     /// of the client's metadata document URL, <c>clientName</c> its name and <c>lastUsedAt</c> when its newest token
     /// was issued. Both endpoints require <see cref="AppKitMcpConnectionOptions.Policy"/> with
     /// <see cref="AppKitMcpConnectionOptions.AuthenticationScheme"/>. Returns the group for more conventions.
@@ -131,7 +134,25 @@ public static class McpConnectionEndpoints
         }
 
         // The authorization first: once it is revoked, the validation refuses every token issued under it.
-        await authorizations.TryRevokeAsync(authorization, ct).ConfigureAwait(false);
+        if (!await authorizations.TryRevokeAsync(authorization, ct).ConfigureAwait(false))
+        {
+            // Another change to the row came in between. This context still tracks the old copy, so the retry reads
+            // the row again in a fresh scope. A row that someone else revoked in the meantime needs nothing more.
+            using var scope = http.RequestServices.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            var fresh = scope.ServiceProvider.GetRequiredService<IOpenIddictAuthorizationManager>();
+            var again = await fresh.FindByIdAsync(id, ct).ConfigureAwait(false);
+            if (again is null)
+            {
+                return Results.NotFound();
+            }
+
+            if (await fresh.HasStatusAsync(again, Statuses.Valid, ct).ConfigureAwait(false)
+                && !await fresh.TryRevokeAsync(again, ct).ConfigureAwait(false))
+            {
+                return Results.Conflict();
+            }
+        }
+
         await tokens.RevokeByAuthorizationIdAsync(id, ct).ConfigureAwait(false);
         return Results.NoContent();
     }
