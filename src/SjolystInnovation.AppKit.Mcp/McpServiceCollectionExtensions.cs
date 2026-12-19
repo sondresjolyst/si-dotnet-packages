@@ -19,6 +19,9 @@ public static class McpServiceCollectionExtensions
     /// A client is identified by its client metadata document on an allowlisted host. Access tokens are signed
     /// JWTs whose audience is <see cref="AppKitMcpOptions.ResourceUrl"/>. The options are bound from
     /// <paramref name="section"/>, then <paramref name="configure"/> runs, and start-up fails when they are invalid.
+    /// Before the token endpoint issues tokens for a code or a refresh token, it checks the user again: the user must
+    /// exist, not be locked out, still have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the grant carries
+    /// Identity's security stamp claim, still have that stamp. Identity must be registered for <typeparamref name="TUser"/>.
     /// The default authentication schemes are left as they are. Map the authorize endpoint with
     /// <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after <c>UseAuthentication()</c>.
     /// </summary>
@@ -38,6 +41,7 @@ public static class McpServiceCollectionExtensions
             .ValidateOnStart();
         services.AddSingleton<IValidateOptions<AppKitMcpOptions>, McpOptionsValidator>();
         services.AddAppKitMcpClientResolution();
+        services.AddSingleton(new McpUserCheckOptions<TUser>());
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, McpServerOptionsSetup>();
         services.AddOptions<OpenIddictServerAspNetCoreOptions>()
             .Configure<IHostEnvironment>((o, environment) =>
@@ -57,6 +61,11 @@ public static class McpServiceCollectionExtensions
                 server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.ProcessAuthenticationContext>()
                     .UseScopedHandler<McpClientRegistration<TContext>>()
                     .SetOrder(OpenIddictServerHandlers.ValidateClientId.Descriptor.Order - 500)
+                    .SetType(OpenIddictServerHandlerType.Custom)
+                    .Build());
+                server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.HandleTokenRequestContext>()
+                    .UseScopedHandler<McpTokenUserCheck<TUser>>()
+                    .SetOrder(OpenIddictServerHandlers.Exchange.AttachPrincipal.Descriptor.Order + 500)
                     .SetType(OpenIddictServerHandlerType.Custom)
                     .Build());
                 server.AddEventHandler(RequireMcpResource.Descriptor);

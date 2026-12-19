@@ -149,6 +149,50 @@ internal sealed class TestHost : IAsyncDisposable
         }
     }
 
+    public const string AdminEmail = "admin@example.com";
+    public const string Password = "Password1";
+
+    /// <summary>Creates a user with <see cref="Password"/> and the given roles, creating the roles as needed. Returns the user id.</summary>
+    public async Task<string> CreateUserAsync(string email = AdminEmail, params string[] roles)
+    {
+        using var scope = Services.CreateScope();
+        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+        foreach (var role in roles)
+        {
+            if (!await roleManager.RoleExistsAsync(role))
+            {
+                Check(await roleManager.CreateAsync(new IdentityRole(role)));
+            }
+        }
+
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<McpTestUser>>();
+        var user = new McpTestUser { UserName = email, Email = email, EmailConfirmed = true };
+        Check(await users.CreateAsync(user, Password));
+        if (roles.Length > 0)
+        {
+            Check(await users.AddToRolesAsync(user, roles));
+        }
+
+        return user.Id;
+    }
+
+    /// <summary>Runs <paramref name="change"/> on the stored user, as an admin action between requests would.</summary>
+    public async Task ChangeUserAsync(string userId, Func<UserManager<McpTestUser>, McpTestUser, Task<IdentityResult>> change)
+    {
+        using var scope = Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<McpTestUser>>();
+        var user = await users.FindByIdAsync(userId) ?? throw new InvalidOperationException("No such user.");
+        Check(await change(users, user));
+    }
+
+    private static void Check(IdentityResult result)
+    {
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(string.Join(" ", result.Errors.Select(e => e.Description)));
+        }
+    }
+
     /// <summary>A fresh PKCE verifier and its S256 challenge.</summary>
     public static (string Verifier, string Challenge) Pkce()
     {

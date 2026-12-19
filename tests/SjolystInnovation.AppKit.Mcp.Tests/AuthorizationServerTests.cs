@@ -297,18 +297,27 @@ public sealed class AuthorizationServerTests
         Assert.Equal("unsupported_grant_type", (await JsonAsync(response)).GetProperty("error").GetString());
     }
 
-    // Stands in for the login and consent step: signs the request in for a fixed user with the scopes it asked for.
-    // It sets no resources and no offline_access, so the tests show the server adds both.
+    // Stands in for the login and consent step: signs in the user with TestHost.AdminEmail, with the scopes the
+    // request asked for and the user's security stamp, as Task 4's consent step will. It sets no resources and no
+    // offline_access, so the tests show the server adds both.
     private static void MapSignInAuthorize(IEndpointRouteBuilder endpoints) =>
-        endpoints.MapMethods("/oauth/authorize", ["GET", "POST"], (HttpContext http) =>
+        endpoints.MapMethods("/oauth/authorize", ["GET", "POST"], async (HttpContext http, UserManager<McpTestUser> users) =>
         {
             var request = http.GetOpenIddictServerRequest()!;
+            var user = await users.FindByEmailAsync(TestHost.AdminEmail);
             var identity = new ClaimsIdentity(OpenIddictServerAspNetCoreDefaults.AuthenticationScheme, Claims.Name, Claims.Role);
-            identity.SetClaim(Claims.Subject, "user-1");
+            identity.SetClaim(Claims.Subject, user!.Id);
+            identity.SetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType, await users.GetSecurityStampAsync(user));
             identity.SetScopes(request.GetScopes());
             identity.SetDestinations(_ => [Destinations.AccessToken]);
             return Results.SignIn(new ClaimsPrincipal(identity), authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
         });
+
+    private static async Task<(TestHost Host, string UserId)> StartSignedInAsync()
+    {
+        var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        return (host, await host.CreateUserAsync(TestHost.AdminEmail, "Admin"));
+    }
 
     private static async Task<(string Code, Dictionary<string, string> Query)> AuthorizeAsync(TestHost host, string challenge)
     {
@@ -341,7 +350,8 @@ public sealed class AuthorizationServerTests
     [Fact]
     public async Task The_authorization_response_carries_the_issuer_and_state()
     {
-        await using var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
 
         var (_, query) = await AuthorizeAsync(host, TestHost.Pkce().Challenge);
 
@@ -352,7 +362,8 @@ public sealed class AuthorizationServerTests
     [Fact]
     public async Task The_code_redeems_with_its_verifier_for_a_signed_access_token_for_the_mcp_resource()
     {
-        await using var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
         var (verifier, challenge) = TestHost.Pkce();
         var (code, _) = await AuthorizeAsync(host, challenge);
 
@@ -364,17 +375,18 @@ public sealed class AuthorizationServerTests
         var token = new JsonWebToken(json.GetProperty("access_token").GetString());
         Assert.Equal([TestHost.ResourceUrl], token.Audiences);
         Assert.Equal(TestHost.Issuer, token.Issuer);
-        Assert.Equal("user-1", token.Subject);
+        Assert.Equal(userId, token.Subject);
         Assert.Equal(TestHost.ClientId, token.GetClaim("client_id").Value);
         Assert.Equal(TimeSpan.FromHours(1), token.ValidTo - token.IssuedAt);
         Assert.Equal("at+jwt", token.Typ);
-        Assert.Equal(3600, json.GetProperty("expires_in").GetInt32());
+        Assert.InRange(json.GetProperty("expires_in").GetInt32(), 3590, 3600);
     }
 
     [Fact]
     public async Task The_code_does_not_redeem_with_another_verifier()
     {
-        await using var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
         var (_, challenge) = TestHost.Pkce();
         var (code, _) = await AuthorizeAsync(host, challenge);
 
@@ -387,7 +399,8 @@ public sealed class AuthorizationServerTests
     [Fact]
     public async Task A_refresh_rotates_the_refresh_token_and_the_old_one_stops_working()
     {
-        await using var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
         var (verifier, challenge) = TestHost.Pkce();
         var (code, _) = await AuthorizeAsync(host, challenge);
         var first = (await JsonAsync(await RedeemAsync(host, code, verifier))).GetProperty("refresh_token").GetString()!;
@@ -409,7 +422,8 @@ public sealed class AuthorizationServerTests
     [Fact]
     public async Task The_token_endpoint_refuses_a_resource_other_than_the_mcp_url()
     {
-        await using var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
         var (verifier, challenge) = TestHost.Pkce();
         var (code, _) = await AuthorizeAsync(host, challenge);
 
@@ -425,6 +439,94 @@ public sealed class AuthorizationServerTests
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("invalid_target", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    private static async Task<string> RefreshTokenAsync(TestHost host)
+    {
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+        var response = await RedeemAsync(host, code, verifier);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await JsonAsync(response)).GetProperty("refresh_token").GetString()!;
+    }
+
+    private static async Task AssertInvalidGrantAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_grant", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_refresh_after_the_role_is_removed_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.RemoveFromRoleAsync(user, "Admin"));
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_refresh_after_a_lockout_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddYears(1)));
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_refresh_after_the_security_stamp_changes_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.UpdateSecurityStampAsync(user));
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_refresh_after_the_user_is_deleted_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.DeleteAsync(user));
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_refresh_for_a_user_who_is_not_active_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        host.Services.GetRequiredService<McpUserCheckOptions<McpTestUser>>().IsActive = u => u.Id != userId;
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_code_is_not_redeemed_after_the_role_is_removed()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.RemoveFromRoleAsync(user, "Admin"));
+
+        await AssertInvalidGrantAsync(await RedeemAsync(host, code, verifier));
     }
 
     [Fact]

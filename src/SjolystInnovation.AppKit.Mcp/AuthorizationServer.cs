@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -281,6 +282,85 @@ internal sealed class AttachMcpGrant(IOptions<AppKitMcpOptions> options) : IOpen
 
         return ValueTask.CompletedTask;
     }
+}
+
+/// <summary>The user checks that run before the token endpoint issues tokens.</summary>
+internal sealed class McpUserCheckOptions<TUser>
+    where TUser : class
+{
+    /// <summary>Returns false for a user who may no longer use the app. Null means every user is active.</summary>
+    public Func<TUser, bool>? IsActive { get; set; }
+}
+
+/// <summary>
+/// Checks the user again before a code or refresh token is turned into tokens. The grant is refused with
+/// invalid_grant when the user is gone, locked out, not active or no longer in the required role, or when the
+/// principal carries a security stamp that no longer matches the user's.
+/// </summary>
+internal sealed partial class McpTokenUserCheck<TUser>(
+    UserManager<TUser> users,
+    McpUserCheckOptions<TUser> check,
+    IOptions<AppKitMcpOptions> options,
+    ILogger<McpTokenUserCheck<TUser>> logger) : IOpenIddictServerHandler<HandleTokenRequestContext>
+    where TUser : class
+{
+    public async ValueTask HandleAsync(HandleTokenRequestContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!context.Request.IsAuthorizationCodeGrantType() && !context.Request.IsRefreshTokenGrantType())
+        {
+            return;
+        }
+
+        var reason = await CheckAsync(context.Principal).ConfigureAwait(false);
+        if (reason is not null)
+        {
+            LogRefused(logger, reason);
+            context.Reject(error: Errors.InvalidGrant, description: "The user may no longer use this connection.");
+        }
+    }
+
+    private async Task<string?> CheckAsync(System.Security.Claims.ClaimsPrincipal? principal)
+    {
+        var subject = principal?.GetClaim(Claims.Subject);
+        if (string.IsNullOrEmpty(subject))
+        {
+            return "no subject";
+        }
+
+        var user = await users.FindByIdAsync(subject).ConfigureAwait(false);
+        if (user is null)
+        {
+            return "user not found";
+        }
+
+        if (await users.IsLockedOutAsync(user).ConfigureAwait(false))
+        {
+            return "user locked out";
+        }
+
+        if (check.IsActive is { } isActive && !isActive(user))
+        {
+            return "user not active";
+        }
+
+        if (!await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
+        {
+            return "user not in the required role";
+        }
+
+        var stamp = principal!.GetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType);
+        if (stamp is not null && users.SupportsUserSecurityStamp
+            && !string.Equals(stamp, await users.GetSecurityStampAsync(user).ConfigureAwait(false), StringComparison.Ordinal))
+        {
+            return "security stamp changed";
+        }
+
+        return null;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "MCP token request refused: {Reason}")]
+    private static partial void LogRefused(ILogger logger, string reason);
 }
 
 /// <summary>Adds what MCP clients look for to the server metadata.</summary>
