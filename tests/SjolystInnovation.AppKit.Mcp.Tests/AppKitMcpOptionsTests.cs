@@ -71,6 +71,15 @@ public class AppKitMcpOptionsTests
         Assert.Empty(AppKitMcpOptions.Validate(o, true));
     }
 
+    [Fact]
+    public void A_negative_stored_client_grace_is_a_problem()
+    {
+        var o = Valid();
+        o.StoredClientGrace = TimeSpan.FromHours(-1);
+        Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("StoredClientGrace"));
+        Assert.Equal(TimeSpan.FromHours(24), new AppKitMcpOptions().StoredClientGrace);
+    }
+
     [Theory]
     [InlineData("http://example.com/cb")]
     [InlineData("not a uri")]

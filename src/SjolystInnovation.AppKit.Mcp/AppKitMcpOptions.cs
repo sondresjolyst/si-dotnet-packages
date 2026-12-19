@@ -25,6 +25,12 @@ public sealed class AppKitMcpOptions
 
     public TimeSpan RefreshTokenLifetime { get; set; } = TimeSpan.FromDays(30);
 
+    /// <summary>
+    /// How long after the last successful metadata check a stored client may still get tokens while its metadata
+    /// document cannot be loaded. After that the token endpoint answers temporarily_unavailable.
+    /// </summary>
+    public TimeSpan StoredClientGrace { get; set; } = TimeSpan.FromHours(24);
+
     /// <summary>A base64 PFX with an RSA private key and no password. Required outside development.</summary>
     public string? SigningCertificate { get; set; }
 
@@ -84,6 +90,11 @@ public sealed class AppKitMcpOptions
         {
             CheckCertificate(o.SigningCertificate, nameof(SigningCertificate), problems);
             CheckCertificate(o.EncryptionCertificate, nameof(EncryptionCertificate), problems);
+        }
+
+        if (o.StoredClientGrace < TimeSpan.Zero)
+        {
+            problems.Add("StoredClientGrace must not be negative.");
         }
 
         foreach (var uri in o.AllowedRedirectUris)

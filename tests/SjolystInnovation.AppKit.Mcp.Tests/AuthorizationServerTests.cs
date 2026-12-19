@@ -636,6 +636,72 @@ public sealed class AuthorizationServerTests
     }
 
     [Fact]
+    public async Task A_refresh_while_unavailable_after_the_grace_period_is_temporarily_unavailable()
+    {
+        var (host, _) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+        host.Time.Advance(TimeSpan.FromHours(23));
+        var inside = await RefreshAsync(host, refreshToken);
+        Assert.Equal(HttpStatusCode.OK, inside.StatusCode);
+
+        host.Time.Advance(TimeSpan.FromHours(2));
+        var response = await RefreshAsync(host, (await JsonAsync(inside)).GetProperty("refresh_token").GetString()!);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("60", response.Headers.GetValues("Retry-After").Single());
+        Assert.Equal("temporarily_unavailable", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_refresh_while_unavailable_for_a_client_with_a_redirect_no_longer_allowed_is_invalid_client()
+    {
+        var (host, _) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+        host.Services.GetRequiredService<IOptions<AppKitMcpOptions>>().Value.AllowedRedirectUris.Clear();
+        var response = await RefreshAsync(host, refreshToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("invalid_client", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task The_confirmation_time_is_written_at_most_once_an_hour()
+    {
+        await using var host = await TestHost.StartAsync();
+        var url = TestHost.AuthorizeUrl(TestHost.AuthorizeParameters(TestHost.Pkce().Challenge));
+
+        async Task<(string? ConfirmedAt, string? Stamp)> StoredAsync()
+        {
+            using var scope = host.Services.CreateScope();
+            var row = await scope.ServiceProvider.GetRequiredService<McpTestDbContext>()
+                .Set<OpenIddictEntityFrameworkCoreApplication>().AsNoTracking()
+                .SingleAsync(a => a.ClientId == TestHost.ClientId);
+            var properties = JsonElement.Parse(row.Properties!);
+            return (properties.GetProperty("appkit_mcp_confirmed_at").GetString(), row.ConcurrencyToken);
+        }
+
+        await host.Client.GetAsync(url);
+        var first = await StoredAsync();
+        Assert.Equal(host.Time.GetUtcNow(), DateTimeOffset.Parse(first.ConfirmedAt!, System.Globalization.CultureInfo.InvariantCulture));
+
+        host.Time.Advance(TimeSpan.FromMinutes(59));
+        await host.Client.GetAsync(url);
+        Assert.Equal(first, await StoredAsync());
+
+        host.Time.Advance(TimeSpan.FromMinutes(2));
+        await host.Client.GetAsync(url);
+        var later = await StoredAsync();
+        Assert.Equal(host.Time.GetUtcNow(), DateTimeOffset.Parse(later.ConfirmedAt!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.NotEqual(first.Stamp, later.Stamp);
+    }
+
+    [Fact]
     public async Task A_refresh_for_a_refused_client_is_invalid_client_even_with_a_stored_application()
     {
         var (host, _) = await StartSignedInAsync();

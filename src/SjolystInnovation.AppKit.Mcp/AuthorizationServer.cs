@@ -130,9 +130,18 @@ internal sealed partial class McpClientRegistration<TContext>(
     IOpenIddictApplicationCache<OpenIddictEntityFrameworkCoreApplication> cache,
     TContext db,
     IOptions<AppKitMcpOptions> options,
-    ILogger<McpClientRegistration<TContext>> logger) : IOpenIddictServerHandler<ProcessAuthenticationContext>
+    ILogger<McpClientRegistration<TContext>> logger,
+    TimeProvider? timeProvider = null) : IOpenIddictServerHandler<ProcessAuthenticationContext>
     where TContext : DbContext
 {
+    /// <summary>The application property that holds when the client's metadata document last resolved, in ISO 8601 UTC.</summary>
+    public const string ConfirmedAtProperty = "appkit_mcp_confirmed_at";
+
+    /// <summary>A successful resolve rewrites <see cref="ConfirmedAtProperty"/> at most this often.</summary>
+    public static readonly TimeSpan ConfirmedAtRefresh = TimeSpan.FromHours(1);
+
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
     public async ValueTask HandleAsync(ProcessAuthenticationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -146,11 +155,9 @@ internal sealed partial class McpClientRegistration<TContext>(
         var result = await resolver.ResolveAsync(context.ClientId, context.CancellationToken).ConfigureAwait(false);
         var token = context.EndpointType is OpenIddictServerEndpointType.Token;
         if (result.Client is null && result.Unavailable && token
-            && await applications.FindByClientIdAsync(context.ClientId, context.CancellationToken).ConfigureAwait(false) is not null)
+            && await applications.FindByClientIdAsync(context.ClientId, context.CancellationToken).ConfigureAwait(false) is { } stored)
         {
-            // The document could not be loaded for now, but the client_id passed the local checks and was
-            // allowed before. The stored application stands in, so an outage does not end the connection.
-            LogStoredClientUsed(logger);
+            await UseStoredClientAsync(context, stored).ConfigureAwait(false);
             return;
         }
 
@@ -174,6 +181,54 @@ internal sealed partial class McpClientRegistration<TContext>(
 
         await SyncAsync(Describe(result.Client, options.Value.ResourceUrl), context.CancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The metadata document could not be loaded for now, but the client_id passed the local checks and has a
+    /// stored application. That application stands in, so a short outage does not end the connection, as long
+    /// as every redirect URI on it is still allowed and the last successful check is within
+    /// <see cref="AppKitMcpOptions.StoredClientGrace"/>.
+    /// </summary>
+    private async Task UseStoredClientAsync(ProcessAuthenticationContext context, OpenIddictEntityFrameworkCoreApplication stored)
+    {
+        var settings = options.Value;
+        var current = new OpenIddictApplicationDescriptor();
+        await applications.PopulateAsync(current, stored, context.CancellationToken).ConfigureAwait(false);
+
+        if (!current.RedirectUris.All(u => settings.AllowedRedirectUris.Contains(u.OriginalString, StringComparer.Ordinal)))
+        {
+            LogRefused(logger, context.EndpointType, unavailable: true);
+            context.Reject(error: Errors.InvalidClient, description: "The client_id is not an allowed client.");
+            return;
+        }
+
+        var confirmedAt = ConfirmedAt(current);
+        if (confirmedAt is null || _time.GetUtcNow() - confirmedAt.Value > settings.StoredClientGrace)
+        {
+            // RFC 6749 lists no "try again later" error for the token endpoint. temporarily_unavailable is the
+            // registered OAuth error with that meaning, so a client keeps its refresh token and retries, where
+            // invalid_client or invalid_grant would tell it the connection is gone. McpTokenResponseStatus
+            // sends it with 503 and Retry-After.
+            LogStaleStoredClient(logger);
+            context.Reject(
+                error: Errors.TemporarilyUnavailable,
+                description: "The client's metadata document could not be loaded. Try again later.");
+            return;
+        }
+
+        LogStoredClientUsed(logger);
+    }
+
+    private static DateTimeOffset? ConfirmedAt(OpenIddictApplicationDescriptor descriptor) =>
+        descriptor.Properties.TryGetValue(ConfirmedAtProperty, out var value)
+        && value.ValueKind == System.Text.Json.JsonValueKind.String
+        && DateTimeOffset.TryParse(value.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
+            ? parsed
+            : null;
+
+    private System.Text.Json.JsonElement ConfirmedNow() =>
+        System.Text.Json.JsonSerializer.SerializeToElement(
+            _time.GetUtcNow().UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
 
     internal static OpenIddictApplicationDescriptor Describe(McpClientDocument client, string resourceUrl)
     {
@@ -216,6 +271,7 @@ internal sealed partial class McpClientRegistration<TContext>(
             {
                 if (created)
                 {
+                    desired.Properties[ConfirmedAtProperty] = ConfirmedNow();
                     await applications.PopulateAsync(application, desired, ct).ConfigureAwait(false);
                     await applications.CreateAsync(application, ct).ConfigureAwait(false);
                     return;
@@ -223,6 +279,14 @@ internal sealed partial class McpClientRegistration<TContext>(
 
                 var current = new OpenIddictApplicationDescriptor();
                 await applications.PopulateAsync(current, application, ct).ConfigureAwait(false);
+
+                // Keep the stored time while it is less than an hour old, so a successful resolve does not write
+                // the row on every request. Same then sees no difference.
+                var confirmedAt = ConfirmedAt(current);
+                desired.Properties[ConfirmedAtProperty] =
+                    confirmedAt is not null && _time.GetUtcNow() - confirmedAt.Value < ConfirmedAtRefresh
+                        ? current.Properties[ConfirmedAtProperty]
+                        : ConfirmedNow();
                 if (!Same(current, desired))
                 {
                     await applications.UpdateAsync(application, desired, ct).ConfigureAwait(false);
@@ -277,6 +341,9 @@ internal sealed partial class McpClientRegistration<TContext>(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "MCP client metadata unavailable, the stored application is used for a token request")]
     private static partial void LogStoredClientUsed(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "MCP client metadata unavailable and the stored application was last confirmed too long ago")]
+    private static partial void LogStaleStoredClient(ILogger logger);
 }
 
 /// <summary>Requires exactly one resource on an authorize request, equal to <see cref="AppKitMcpOptions.ResourceUrl"/>.</summary>
@@ -426,6 +493,35 @@ internal sealed partial class McpTokenUserCheck<TUser>(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "MCP token request refused: {Reason}")]
     private static partial void LogRefused(ILogger logger, string reason);
+}
+
+/// <summary>
+/// Sends a temporarily_unavailable token error as 503 with Retry-After, so the client knows to try again later.
+/// OpenIddict would send it as 400.
+/// </summary>
+internal sealed class McpTokenResponseStatus : IOpenIddictServerHandler<ApplyTokenResponseContext>
+{
+    public const int RetryAfterSeconds = 60;
+
+    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
+        OpenIddictServerHandlerDescriptor.CreateBuilder<ApplyTokenResponseContext>()
+            .UseSingletonHandler<McpTokenResponseStatus>()
+            .SetOrder(OpenIddict.Server.AspNetCore.OpenIddictServerAspNetCoreHandlers.AttachHttpResponseCode<ApplyTokenResponseContext>.Descriptor.Order + 500)
+            .SetType(OpenIddictServerHandlerType.Custom)
+            .Build();
+
+    public ValueTask HandleAsync(ApplyTokenResponseContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Transaction.Response?.Error == Errors.TemporarilyUnavailable
+            && context.Transaction.GetHttpRequest()?.HttpContext.Response is { } response)
+        {
+            response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            response.Headers.RetryAfter = RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return ValueTask.CompletedTask;
+    }
 }
 
 /// <summary>Adds what MCP clients look for to the server metadata.</summary>

@@ -75,6 +75,7 @@ public static class McpServiceCollectionExtensions
                     .SetType(OpenIddictServerHandlerType.Custom)
                     .Build());
                 server.AddEventHandler(AttachMcpMetadata.Descriptor);
+                server.AddEventHandler(McpTokenResponseStatus.Descriptor);
                 server.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
             });
         return services;
