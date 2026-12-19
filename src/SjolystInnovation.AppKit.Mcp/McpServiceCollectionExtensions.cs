@@ -21,7 +21,7 @@ public static class McpServiceCollectionExtensions
     /// <paramref name="section"/>, then <paramref name="configure"/> runs, and start-up fails when they are invalid.
     /// Before the token endpoint issues tokens for a code or a refresh token, it checks the user again: the user must
     /// exist, not be locked out, still have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the grant carries
-    /// Identity's security stamp claim, still have that stamp. Identity must be registered for <typeparamref name="TUser"/>.
+    /// still have the security stamp it had at sign-in (the server records it in the grant). Identity must be registered for <typeparamref name="TUser"/>.
     /// The default authentication schemes are left as they are. Map the authorize endpoint with
     /// <see cref="AppKitMcpOAuthEndpoints.MapAppKitMcpOAuth"/>, after <c>UseAuthentication()</c>.
     /// </summary>
@@ -69,7 +69,11 @@ public static class McpServiceCollectionExtensions
                     .SetType(OpenIddictServerHandlerType.Custom)
                     .Build());
                 server.AddEventHandler(RequireMcpResource.Descriptor);
-                server.AddEventHandler(AttachMcpGrant.Descriptor);
+                server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.ProcessSignInContext>()
+                    .UseScopedHandler<AttachMcpGrant<TUser>>()
+                    .SetOrder(OpenIddictServerHandlers.InferResources.Descriptor.Order + 500)
+                    .SetType(OpenIddictServerHandlerType.Custom)
+                    .Build());
                 server.AddEventHandler(AttachMcpMetadata.Descriptor);
                 server.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
             });

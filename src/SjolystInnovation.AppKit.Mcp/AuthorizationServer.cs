@@ -86,6 +86,10 @@ internal sealed class McpServerOptionsSetup(IOptions<AppKitMcpOptions> mcp, IHos
         options.CodeChallengeMethods.Clear();
         options.CodeChallengeMethods.Add(CodeChallengeMethods.Sha256);
 
+        // This is an OAuth server for one resource, not an OpenID provider. Without openid in the scope list,
+        // it is neither advertised nor accepted.
+        options.Scopes.Remove(Scopes.OpenId);
+
         if (environment.IsDevelopment())
         {
             // Keys that live as long as the process. Tokens stop working on restart, which is fine in development.
@@ -140,11 +144,30 @@ internal sealed partial class McpClientRegistration<TContext>(
         }
 
         var result = await resolver.ResolveAsync(context.ClientId, context.CancellationToken).ConfigureAwait(false);
+        var token = context.EndpointType is OpenIddictServerEndpointType.Token;
+        if (result.Client is null && result.Unavailable && token
+            && await applications.FindByClientIdAsync(context.ClientId, context.CancellationToken).ConfigureAwait(false) is not null)
+        {
+            // The document could not be loaded for now, but the client_id passed the local checks and was
+            // allowed before. The stored application stands in, so an outage does not end the connection.
+            LogStoredClientUsed(logger);
+            return;
+        }
+
         if (result.Client is null)
         {
-            LogRefused(logger, context.EndpointType);
+            LogRefused(logger, context.EndpointType, result.Unavailable);
+            if (result.Unavailable && !token)
+            {
+                // No redirect: the redirect URI is not trusted yet, so OpenIddict shows the error itself.
+                context.Reject(
+                    error: Errors.TemporarilyUnavailable,
+                    description: "The client's metadata document could not be loaded. Try again later.");
+                return;
+            }
+
             context.Reject(
-                error: context.EndpointType is OpenIddictServerEndpointType.Token ? Errors.InvalidClient : Errors.InvalidRequest,
+                error: token ? Errors.InvalidClient : Errors.InvalidRequest,
                 description: "The client_id is not an allowed client.");
             return;
         }
@@ -207,29 +230,53 @@ internal sealed partial class McpClientRegistration<TContext>(
 
                 return;
             }
-            catch (Exception ex) when (attempt == 0 && ex is DbUpdateException or OpenIddictExceptions.ConcurrencyException)
+            catch (Exception ex) when (attempt == 0
+                && ex is DbUpdateException or OpenIddictExceptions.ConcurrencyException or OpenIddictExceptions.ValidationException)
             {
-                // Forget this copy, in EF and in OpenIddict's per-request cache, so the next lookup reads the row.
+                // Another request created or changed the row in between. A ValidationException is OpenIddict
+                // finding the client_id taken before the insert. Forget this copy, read the row again and put it
+                // in OpenIddict's per-request cache, which still holds the first lookup (possibly a cached miss)
+                // that the next lookup and OpenIddict's own client checks would otherwise return.
                 db.Entry(application).State = EntityState.Detached;
-                await cache.RemoveAsync(application, ct).ConfigureAwait(false);
+                var stored = await db.Set<OpenIddictEntityFrameworkCoreApplication>()
+                    .FirstOrDefaultAsync(a => a.ClientId == desired.ClientId, ct).ConfigureAwait(false);
+                if (stored is not null)
+                {
+                    await cache.AddAsync(stored, ct).ConfigureAwait(false);
+                }
             }
         }
     }
 
+    /// <summary>
+    /// Whether the stored application <paramref name="a"/> already matches <paramref name="b"/>, field by field.
+    /// Properties are compared by their JSON text.
+    /// </summary>
     private static bool Same(OpenIddictApplicationDescriptor a, OpenIddictApplicationDescriptor b) =>
-        a.DisplayName == b.DisplayName
+        a.ApplicationType == b.ApplicationType
         && a.ClientType == b.ClientType
+        && a.ClientSecret == b.ClientSecret
         && a.ConsentType == b.ConsentType
-        && a.ClientSecret is null
+        && a.DisplayName == b.DisplayName
+        && a.DisplayNames.Count == b.DisplayNames.Count
+        && a.DisplayNames.All(n => b.DisplayNames.TryGetValue(n.Key, out var name) && name == n.Value)
+        && a.JsonWebKeySet is null && b.JsonWebKeySet is null
         && a.RedirectUris.Select(u => u.OriginalString).ToHashSet(StringComparer.Ordinal)
             .SetEquals(b.RedirectUris.Select(u => u.OriginalString))
-        && a.PostLogoutRedirectUris.Count == 0
+        && a.PostLogoutRedirectUris.Select(u => u.OriginalString).ToHashSet(StringComparer.Ordinal)
+            .SetEquals(b.PostLogoutRedirectUris.Select(u => u.OriginalString))
         && a.Permissions.SetEquals(b.Permissions)
         && a.Requirements.SetEquals(b.Requirements)
-        && a.Settings.Count == 0;
+        && a.Settings.Count == b.Settings.Count
+        && a.Settings.All(n => b.Settings.TryGetValue(n.Key, out var value) && value == n.Value)
+        && a.Properties.Count == b.Properties.Count
+        && a.Properties.All(n => b.Properties.TryGetValue(n.Key, out var value) && value.GetRawText() == n.Value.GetRawText());
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "MCP client refused at the {Endpoint} endpoint")]
-    private static partial void LogRefused(ILogger logger, OpenIddictServerEndpointType endpoint);
+    [LoggerMessage(Level = LogLevel.Information, Message = "MCP client refused at the {Endpoint} endpoint, unavailable: {Unavailable}")]
+    private static partial void LogRefused(ILogger logger, OpenIddictServerEndpointType endpoint, bool unavailable);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "MCP client metadata unavailable, the stored application is used for a token request")]
+    private static partial void LogStoredClientUsed(ILogger logger);
 }
 
 /// <summary>Requires exactly one resource on an authorize request, equal to <see cref="AppKitMcpOptions.ResourceUrl"/>.</summary>
@@ -260,27 +307,38 @@ internal sealed class RequireMcpResource(IOptions<AppKitMcpOptions> options)
 
 /// <summary>
 /// Fixes what an authorization grants, whatever the sign-in put on the principal: the MCP endpoint as the only
-/// resource, so access tokens carry it as their audience, and offline_access, so the client gets a refresh token.
+/// resource, so access tokens carry it as their audience, offline_access, so the client gets a refresh token,
+/// and the user's current security stamp. The stamp claim has no destination, so it stays inside the encrypted
+/// code and refresh token and never reaches an access token. The token endpoint compares it later.
 /// </summary>
-internal sealed class AttachMcpGrant(IOptions<AppKitMcpOptions> options) : IOpenIddictServerHandler<ProcessSignInContext>
+internal sealed class AttachMcpGrant<TUser>(UserManager<TUser> users, IOptions<AppKitMcpOptions> options)
+    : IOpenIddictServerHandler<ProcessSignInContext>
+    where TUser : class
 {
-    public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
-        OpenIddictServerHandlerDescriptor.CreateBuilder<ProcessSignInContext>()
-            .UseSingletonHandler<AttachMcpGrant>()
-            .SetOrder(OpenIddictServerHandlers.InferResources.Descriptor.Order + 500)
-            .SetType(OpenIddictServerHandlerType.Custom)
-            .Build();
-
-    public ValueTask HandleAsync(ProcessSignInContext context)
+    public async ValueTask HandleAsync(ProcessSignInContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.EndpointType is OpenIddictServerEndpointType.Authorization && context.Principal is not null)
+        if (context.EndpointType is not OpenIddictServerEndpointType.Authorization || context.Principal is null)
         {
-            context.Principal.SetResources(options.Value.ResourceUrl);
-            context.Principal.SetScopes(context.Principal.GetScopes().Add(Scopes.OfflineAccess).Distinct(StringComparer.Ordinal));
+            return;
         }
 
-        return ValueTask.CompletedTask;
+        var subject = context.Principal.GetClaim(Claims.Subject);
+        var user = string.IsNullOrEmpty(subject) ? null : await users.FindByIdAsync(subject).ConfigureAwait(false);
+        if (user is null)
+        {
+            context.Reject(error: Errors.AccessDenied, description: "The user could not be found.");
+            return;
+        }
+
+        context.Principal.SetResources(options.Value.ResourceUrl);
+        context.Principal.SetScopes(context.Principal.GetScopes().Add(Scopes.OfflineAccess).Distinct(StringComparer.Ordinal));
+
+        // SetClaim replaces any claim of this type, together with any destination the sign-in gave it.
+        var stampType = users.Options.ClaimsIdentity.SecurityStampClaimType;
+        context.Principal.SetClaim(stampType, users.SupportsUserSecurityStamp
+            ? await users.GetSecurityStampAsync(user).ConfigureAwait(false)
+            : null);
     }
 }
 
@@ -295,7 +353,7 @@ internal sealed class McpUserCheckOptions<TUser>
 /// <summary>
 /// Checks the user again before a code or refresh token is turned into tokens. The grant is refused with
 /// invalid_grant when the user is gone, locked out, not active or no longer in the required role, or when the
-/// principal carries a security stamp that no longer matches the user's.
+/// user store keeps security stamps and the grant has no stamp or one that no longer matches the user's.
 /// </summary>
 internal sealed partial class McpTokenUserCheck<TUser>(
     UserManager<TUser> users,
@@ -349,11 +407,18 @@ internal sealed partial class McpTokenUserCheck<TUser>(
             return "user not in the required role";
         }
 
-        var stamp = principal!.GetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType);
-        if (stamp is not null && users.SupportsUserSecurityStamp
-            && !string.Equals(stamp, await users.GetSecurityStampAsync(user).ConfigureAwait(false), StringComparison.Ordinal))
+        if (users.SupportsUserSecurityStamp)
         {
-            return "security stamp changed";
+            var stamp = principal!.GetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType);
+            if (stamp is null)
+            {
+                return "no security stamp in the grant";
+            }
+
+            if (!string.Equals(stamp, await users.GetSecurityStampAsync(user).ConfigureAwait(false), StringComparison.Ordinal))
+            {
+                return "security stamp changed";
+            }
         }
 
         return null;

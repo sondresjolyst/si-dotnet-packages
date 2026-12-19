@@ -35,16 +35,21 @@ internal sealed class StubClientResolver : IMcpClientResolver
 {
     private readonly Dictionary<string, McpClientResult> _clients = new(StringComparer.Ordinal);
 
-    public int Calls { get; private set; }
+    private int _calls;
+
+    public int Calls => _calls;
 
     public void Allow(string clientId, string name, params string[] redirectUris) =>
         _clients[clientId] = McpClientResult.Ok(new McpClientDocument(clientId, name, redirectUris));
 
     public void Refuse(string clientId) => _clients[clientId] = McpClientResult.Fail("Refused by the test.");
 
+    public void MakeUnavailable(string clientId) =>
+        _clients[clientId] = McpClientResult.TemporarilyUnavailable("Unavailable in the test.");
+
     public Task<McpClientResult> ResolveAsync(string clientId, CancellationToken ct)
     {
-        Calls++;
+        Interlocked.Increment(ref _calls);
         return Task.FromResult(_clients.TryGetValue(clientId, out var result)
             ? result
             : McpClientResult.Fail("Unknown to the test."));

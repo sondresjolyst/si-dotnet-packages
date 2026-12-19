@@ -66,9 +66,9 @@ public sealed class AuthorizationServerTests
         Assert.True(json.GetProperty("authorization_response_iss_parameter_supported").GetBoolean());
         Assert.Equal(["authorization_code", "refresh_token"], Strings(json.GetProperty("grant_types_supported")).Order());
         Assert.Equal(["code"], Strings(json.GetProperty("response_types_supported")));
-        var scopes = Strings(json.GetProperty("scopes_supported"));
-        Assert.Contains(AppKitMcpScopes.ContentRead, scopes);
-        Assert.Contains(AppKitMcpScopes.ContentWrite, scopes);
+        Assert.Equal(
+            ["content:read", "content:write", "offline_access"],
+            Strings(json.GetProperty("scopes_supported")).Order(StringComparer.Ordinal));
         Assert.False(json.TryGetProperty("registration_endpoint", out _));
     }
 
@@ -181,12 +181,14 @@ public sealed class AuthorizationServerTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
-    [Fact]
-    public async Task Authorize_with_an_unknown_scope_is_refused()
+    [Theory]
+    [InlineData("content:read catalog:write")]
+    [InlineData("openid content:read")]
+    public async Task Authorize_with_an_unknown_scope_is_refused(string scope)
     {
         await using var host = await TestHost.StartAsync();
         var parameters = TestHost.AuthorizeParameters(TestHost.Pkce().Challenge);
-        parameters["scope"] = "content:read catalog:write";
+        parameters["scope"] = scope;
 
         var response = await host.Client.GetAsync(TestHost.AuthorizeUrl(parameters));
 
@@ -297,27 +299,49 @@ public sealed class AuthorizationServerTests
         Assert.Equal("unsupported_grant_type", (await JsonAsync(response)).GetProperty("error").GetString());
     }
 
-    // Stands in for the login and consent step: signs in the user with TestHost.AdminEmail, with the scopes the
-    // request asked for and the user's security stamp, as Task 4's consent step will. It sets no resources and no
-    // offline_access, so the tests show the server adds both.
-    private static void MapSignInAuthorize(IEndpointRouteBuilder endpoints) =>
+    private const string StampClaim = "AspNet.Identity.SecurityStamp";
+
+    // Stands in for the login and consent step: signs in the user with TestHost.AdminEmail and the scopes the
+    // request asked for, as Task 4's consent step will. It sets no resources, no offline_access and no security
+    // stamp, so the tests show the server adds all three. With leakStamp it also puts a stamp claim marked for the
+    // access token, to show the server replaces it with one that stays out of access tokens.
+    private static Action<IEndpointRouteBuilder> MapSignInAuthorize(bool leakStamp = false) => endpoints =>
         endpoints.MapMethods("/oauth/authorize", ["GET", "POST"], async (HttpContext http, UserManager<McpTestUser> users) =>
         {
             var request = http.GetOpenIddictServerRequest()!;
             var user = await users.FindByEmailAsync(TestHost.AdminEmail);
             var identity = new ClaimsIdentity(OpenIddictServerAspNetCoreDefaults.AuthenticationScheme, Claims.Name, Claims.Role);
             identity.SetClaim(Claims.Subject, user!.Id);
-            identity.SetClaim(users.Options.ClaimsIdentity.SecurityStampClaimType, await users.GetSecurityStampAsync(user));
+            if (leakStamp)
+            {
+                identity.SetClaim(StampClaim, await users.GetSecurityStampAsync(user));
+            }
+
             identity.SetScopes(request.GetScopes());
             identity.SetDestinations(_ => [Destinations.AccessToken]);
             return Results.SignIn(new ClaimsPrincipal(identity), authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
         });
 
-    private static async Task<(TestHost Host, string UserId)> StartSignedInAsync()
+    private static async Task<(TestHost Host, string UserId)> StartSignedInAsync(
+        Action<IServiceCollection>? services = null, bool leakStamp = false)
     {
-        var host = await TestHost.StartAsync(endpoints: MapSignInAuthorize);
+        var host = await TestHost.StartAsync(services: services, endpoints: MapSignInAuthorize(leakStamp));
         return (host, await host.CreateUserAsync(TestHost.AdminEmail, "Admin"));
     }
+
+    // Runs inside the token endpoint after OpenIddict has read the code or refresh token, before the user check.
+    private static Action<IServiceCollection> OnTokenPrincipal(Action<ClaimsPrincipal> action) => services =>
+        services.AddOpenIddict().AddServer(server => server.AddEventHandler<OpenIddict.Server.OpenIddictServerEvents.HandleTokenRequestContext>(handler =>
+            handler.UseInlineHandler(context =>
+                {
+                    if (context.Principal is not null)
+                    {
+                        action(context.Principal);
+                    }
+
+                    return default;
+                })
+                .SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Exchange.AttachPrincipal.Descriptor.Order + 100)));
 
     private static async Task<(string Code, Dictionary<string, string> Query)> AuthorizeAsync(TestHost host, string challenge)
     {
@@ -377,6 +401,7 @@ public sealed class AuthorizationServerTests
         Assert.Equal(TestHost.Issuer, token.Issuer);
         Assert.Equal(userId, token.Subject);
         Assert.Equal(TestHost.ClientId, token.GetClaim("client_id").Value);
+        Assert.False(token.TryGetClaim(StampClaim, out _));
         Assert.Equal(TimeSpan.FromHours(1), token.ValidTo - token.IssuedAt);
         Assert.Equal("at+jwt", token.Typ);
         Assert.InRange(json.GetProperty("expires_in").GetInt32(), 3590, 3600);
@@ -527,6 +552,133 @@ public sealed class AuthorizationServerTests
         await host.ChangeUserAsync(userId, (users, user) => users.RemoveFromRoleAsync(user, "Admin"));
 
         await AssertInvalidGrantAsync(await RedeemAsync(host, code, verifier));
+    }
+
+    [Fact]
+    public async Task The_grant_carries_the_security_stamp_but_the_access_token_does_not()
+    {
+        var seen = new List<string?>();
+        var (host, userId) = await StartSignedInAsync(
+            OnTokenPrincipal(principal => seen.Add(principal.GetClaim(StampClaim))), leakStamp: true);
+        await using var disposeHost = host;
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+
+        var response = await RedeemAsync(host, code, verifier);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await JsonAsync(response);
+        Assert.False(new JsonWebToken(json.GetProperty("access_token").GetString()).TryGetClaim(StampClaim, out _));
+        string? stamp = null;
+        await host.ChangeUserAsync(userId, async (users, user) =>
+        {
+            stamp = await users.GetSecurityStampAsync(user);
+            return IdentityResult.Success;
+        });
+        Assert.Equal([stamp], seen);
+
+        var refreshed = await RefreshAsync(host, json.GetProperty("refresh_token").GetString()!);
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+        Assert.Equal([stamp, stamp], seen);
+    }
+
+    [Fact]
+    public async Task A_grant_without_a_security_stamp_is_invalid_grant()
+    {
+        var (host, _) = await StartSignedInAsync(OnTokenPrincipal(principal =>
+            ((ClaimsIdentity)principal.Identity!).RemoveClaims(StampClaim)));
+        await using var disposeHost = host;
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+
+        await AssertInvalidGrantAsync(await RedeemAsync(host, code, verifier));
+    }
+
+    [Fact]
+    public async Task A_refused_refresh_does_not_use_up_the_refresh_token()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.RemoveFromRoleAsync(user, "Admin"));
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+
+        await host.ChangeUserAsync(userId, (users, user) => users.AddToRoleAsync(user, "Admin"));
+        var again = await RefreshAsync(host, refreshToken);
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authorize_while_the_metadata_document_is_unavailable_shows_temporarily_unavailable()
+    {
+        await using var host = await TestHost.StartAsync();
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+
+        var response = await host.Client.GetAsync(TestHost.AuthorizeUrl(TestHost.AuthorizeParameters(TestHost.Pkce().Challenge)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+        Assert.Contains("temporarily_unavailable", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_refresh_while_the_metadata_document_is_unavailable_uses_the_stored_client()
+    {
+        var (host, _) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+        var response = await RefreshAsync(host, refreshToken);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_refresh_for_a_refused_client_is_invalid_client_even_with_a_stored_application()
+    {
+        var (host, _) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        host.Clients.Refuse(TestHost.ClientId);
+        var response = await RefreshAsync(host, refreshToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("invalid_client", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_token_request_while_unavailable_without_a_stored_application_is_invalid_client()
+    {
+        await using var host = await TestHost.StartAsync();
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+
+        var response = await RefreshAsync(host, "anything");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("invalid_client", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Parallel_first_authorize_requests_for_a_new_client_all_succeed()
+    {
+        await using var host = await TestHost.StartAsync();
+
+        for (var round = 0; round < 5; round++)
+        {
+            var clientId = $"https://claude.ai/oauth/client-{round}";
+            host.Clients.Allow(clientId, "Claude", TestHost.Callback);
+            var parameters = TestHost.AuthorizeParameters(TestHost.Pkce().Challenge);
+            parameters["client_id"] = clientId;
+            var url = TestHost.AuthorizeUrl(parameters);
+
+            var responses = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => host.Client.GetAsync(url)));
+
+            Assert.All(responses, r => Assert.Equal(HttpStatusCode.Redirect, r.StatusCode));
+            Assert.NotNull(await StoredApplicationAsync(host, clientId));
+        }
     }
 
     [Fact]
