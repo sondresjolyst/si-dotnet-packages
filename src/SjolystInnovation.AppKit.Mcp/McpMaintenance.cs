@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OpenIddict.Abstractions;
@@ -110,7 +111,7 @@ internal static class McpMaintenanceServices
     public static void AddMcpMaintenance<TUser>(this IServiceCollection services)
         where TUser : IdentityUser
     {
-        services.AddScoped<IAccountDataEraser<TUser>, McpAccountDataEraser<TUser>>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAccountDataEraser<TUser>, McpAccountDataEraser<TUser>>());
         services.AddHostedService<McpPruningService>();
     }
 }

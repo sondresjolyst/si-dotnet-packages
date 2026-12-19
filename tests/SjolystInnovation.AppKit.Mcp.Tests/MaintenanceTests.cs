@@ -56,6 +56,18 @@ public sealed class MaintenanceTests
     }
 
     [Fact]
+    public void Calling_add_app_kit_mcp_twice_registers_the_eraser_once()
+    {
+        var services = new ServiceCollection();
+        var section = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build().GetSection("Mcp");
+
+        services.AddAppKitMcp<McpTestUser, McpTestDbContext>(section);
+        services.AddAppKitMcp<McpTestUser, McpTestDbContext>(section);
+
+        Assert.Single(services, d => d.ServiceType == typeof(IAccountDataEraser<McpTestUser>));
+    }
+
+    [Fact]
     public async Task Pruning_removes_revoked_entries_older_than_the_threshold_and_keeps_live_ones()
     {
         await using var host = await ResourceHost.StartAsync();
