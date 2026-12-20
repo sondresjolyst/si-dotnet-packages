@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -81,7 +83,42 @@ public static class McpEndpointExtensions
                 $"MapAppKitMcp maps {path}, but ResourceUrl is {resource.AbsoluteUri}. Map the path of ResourceUrl.");
         }
 
-        return endpoints.MapMcp(path).RequireAuthorization(AppKitMcpPolicies.Endpoint);
+        return endpoints.MapMcp(path)
+            .RequireAuthorization(AppKitMcpPolicies.Endpoint)
+            .WithMetadata(McpEndpointMarker.Instance);
+    }
+}
+
+/// <summary>Marks the endpoints that <see cref="McpEndpointExtensions.MapAppKitMcp"/> maps.</summary>
+internal sealed class McpEndpointMarker
+{
+    public static readonly McpEndpointMarker Instance = new();
+
+    public static bool IsMcpEndpoint(HttpContext context) =>
+        context.GetEndpoint()?.Metadata.GetMetadata<McpEndpointMarker>() is not null;
+}
+
+/// <summary>
+/// Keeps the app's JWT bearer away from the MCP endpoint. The authentication middleware runs the default scheme on
+/// every request. On the MCP endpoint that is the app's bearer, which fails on the MCP access token and logs it, while
+/// the endpoint's policy authenticates with <see cref="AppKitMcpPolicies.AuthenticationScheme"/>.
+/// </summary>
+internal static class McpBearerSkip
+{
+    public static void Apply(JwtBearerOptions options)
+    {
+        options.Events ??= new JwtBearerEvents();
+        var inner = options.Events.OnMessageReceived;
+        options.Events.OnMessageReceived = context =>
+        {
+            if (McpEndpointMarker.IsMcpEndpoint(context.HttpContext))
+            {
+                context.NoResult();
+                return Task.CompletedTask;
+            }
+
+            return inner(context);
+        };
     }
 }
 

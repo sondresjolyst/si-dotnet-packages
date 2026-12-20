@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -214,7 +215,8 @@ internal static class McpResourceServerServices
 {
     /// <summary>
     /// Registers the OpenIddict validation with the local server, the MCP scheme for the metadata and the challenge,
-    /// <see cref="AppKitMcpPolicies.AuthenticationScheme"/> and the three policies. The default schemes stay as they are.
+    /// <see cref="AppKitMcpPolicies.AuthenticationScheme"/> and the three policies. The default schemes stay as they are, but
+    /// the app's JWT bearer leaves requests to the MCP endpoint unauthenticated instead of failing on the MCP token.
     /// </summary>
     public static void AddMcpResourceServer<TUser>(this IServiceCollection services)
         where TUser : class
@@ -238,6 +240,8 @@ internal static class McpResourceServerServices
         services.AddAuthentication()
             .AddMcp(_ => { })
             .AddScheme<AuthenticationSchemeOptions, McpBearerHandler<TUser>>(AppKitMcpPolicies.AuthenticationScheme, null);
+        // PostConfigure runs after AddAppKitJwtBearer sets its events, so the skip wraps them.
+        services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, McpBearerSkip.Apply);
 
         services.AddAuthorizationBuilder()
             .AddPolicy(AppKitMcpPolicies.Endpoint, p => RequireScope(p, AppKitMcpScopes.ContentRead))
