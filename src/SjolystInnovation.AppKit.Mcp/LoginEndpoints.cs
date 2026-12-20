@@ -90,14 +90,12 @@ public static partial class AppKitMcpOAuthEndpoints
         var settings = options.Value;
         var texts = Texts(http, settings);
         var site = SiteName(settings);
-        // Antiforgery runs on every request first, so no request header can skip it.
-        var validRequest = await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false);
-        if (!validRequest || !http.Request.HasFormContentType)
+        var form = await ReadVerifiedFormAsync(http, antiforgery).ConfigureAwait(false);
+        if (form is null)
         {
             return McpPages.BadRequest(texts, site);
         }
 
-        var form = await http.Request.ReadFormAsync(http.RequestAborted).ConfigureAwait(false);
         var returnUrl = Single(form[ReturnUrlField]);
         if (!IsAuthorizeReturnUrl(http.Request.PathBase, returnUrl))
         {
@@ -149,19 +147,34 @@ public static partial class AppKitMcpOAuthEndpoints
             IsCspSource(origin) ? origin : null);
     }
 
+    /// <summary>
+    /// Validates the antiforgery token and reads the posted form. Returns null when the token is missing or
+    /// wrong, or when the body is not a form, so the caller answers with the bad request page.
+    /// </summary>
+    private static async Task<IFormCollection?> ReadVerifiedFormAsync(HttpContext http, IAntiforgery antiforgery)
+    {
+        try
+        {
+            await antiforgery.ValidateRequestAsync(http).ConfigureAwait(false);
+            return await http.Request.ReadFormAsync(http.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is AntiforgeryValidationException or InvalidOperationException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<IResult> ConsentAsync(
         HttpContext http, IOptions<AppKitMcpOptions> options, IAntiforgery antiforgery, IMcpInteraction interaction)
     {
         var settings = options.Value;
         var request = http.GetOpenIddictServerRequest();
-        // Antiforgery runs on every request first, so no request header can skip it.
-        var validRequest = await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false);
-        if (!validRequest || request is null || !http.Request.HasFormContentType)
+        var form = await ReadVerifiedFormAsync(http, antiforgery).ConfigureAwait(false);
+        if (form is null || request is null)
         {
             return McpPages.BadRequest(Texts(http, settings), SiteName(settings));
         }
 
-        var form = await http.Request.ReadFormAsync(http.RequestAborted).ConfigureAwait(false);
         var decision = Single(form[DecisionField]);
         if (decision is not ("allow" or "deny"))
         {
