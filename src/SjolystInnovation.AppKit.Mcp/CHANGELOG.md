@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.1.0...SjolystInnovation.AppKit.Mcp-v0.2.0) (2026-12-20)
+
+
+### Features
+
+* **mcp:** support Claude Code sign-in, name the server and expose its address to admins ([#201](https://github.com/sondresjolyst/si-dotnet-packages/issues/201)) ([413c25e](https://github.com/sondresjolyst/si-dotnet-packages/commit/413c25ed6fdcb1e0d952a67ddf99eb63aa5a45f4))
+
 ## 0.1.0 (2026-12-20)
 
 
