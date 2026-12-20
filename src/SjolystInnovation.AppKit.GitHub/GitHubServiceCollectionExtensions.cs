@@ -30,6 +30,12 @@ public static class GitHubServiceCollectionExtensions
         var path = section.Path;
         services.AddOptions<GitHubSignInOptions>()
             .Bind(section)
+            // A root with a path, such as /api/v3 on GitHub Enterprise Server, keeps it only with a trailing slash.
+            .PostConfigure(o =>
+            {
+                o.ApiUrl = WithTrailingSlash(o.ApiUrl);
+                o.WebUrl = WithTrailingSlash(o.WebUrl);
+            })
             .Validate(o => !string.IsNullOrWhiteSpace(o.ClientId), $"{path}:ClientId is required.")
             .Validate(o => !string.IsNullOrWhiteSpace(o.ClientSecret), $"{path}:ClientSecret is required.")
             .Validate(o => o.AllowedUserIds.All(id => id > 0), $"{path}:AllowedUserIds must hold positive GitHub user IDs.")
@@ -58,4 +64,7 @@ public static class GitHubServiceCollectionExtensions
         services.AddScoped<ISignedOutHandler>(sp => new GitHubSignedOutHandler(sp.GetRequiredService<IGitHubUserTokens>()));
         return services;
     }
+
+    private static Uri WithTrailingSlash(Uri url) =>
+        url.IsAbsoluteUri && !url.AbsolutePath.EndsWith('/') ? new Uri(url.AbsoluteUri + "/") : url;
 }

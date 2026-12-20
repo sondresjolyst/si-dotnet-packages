@@ -50,6 +50,9 @@ public sealed class GitHubSignInTests : IAsyncDisposable
 
         public bool TimeOut { get; set; }
 
+        /// <summary>The path the API is served under, such as <c>/api/v3</c> on GitHub Enterprise Server.</summary>
+        public string ApiPath { get; set; } = string.Empty;
+
         public string? ExchangeForm { get; private set; }
 
         public HttpRequestMessage? ExchangeRequest { get; private set; }
@@ -65,9 +68,9 @@ public sealed class GitHubSignInTests : IAsyncDisposable
                 ExchangeRequest = request;
                 return Json(ExchangeBody);
             }
-            if (request.Method == HttpMethod.Get && path == "/user")
+            if (request.Method == HttpMethod.Get && path == ApiPath + "/user")
                 return Json(UserBody);
-            if (request.Method == HttpMethod.Get && path == "/user/emails")
+            if (request.Method == HttpMethod.Get && path == ApiPath + "/user/emails")
                 return Json(EmailsBody);
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
@@ -81,6 +84,11 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly FakeGitHub _github = new();
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+    private readonly Dictionary<string, string?> _settings = new()
+    {
+        ["GitHub:ApiUrl"] = "https://api.github.test",
+        ["GitHub:WebUrl"] = "https://github.test",
+    };
     private IHost? _host;
     private HttpClient _client = default!;
 
@@ -107,9 +115,7 @@ public sealed class GitHubSignInTests : IAsyncDisposable
                     ["Jwt:Issuer"] = "appkit",
                     ["GitHub:ClientId"] = "client-id",
                     ["GitHub:ClientSecret"] = "client-secret",
-                    ["GitHub:ApiUrl"] = "https://api.github.test",
-                    ["GitHub:WebUrl"] = "https://github.test",
-                }.Concat(allowed.Select((id, i) => KeyValuePair.Create<string, string?>($"GitHub:AllowedUserIds:{i}", id.ToString(System.Globalization.CultureInfo.InvariantCulture))))))
+                }.Concat(_settings).Concat(allowed.Select((id, i) => KeyValuePair.Create<string, string?>($"GitHub:AllowedUserIds:{i}", id.ToString(System.Globalization.CultureInfo.InvariantCulture))))))
                 .ConfigureServices((context, s) =>
                 {
                     s.AddDbContext<GitHubTestDbContext>(o => o.UseSqlite(_connection));
@@ -246,6 +252,20 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         Assert.Equal("lockedOut", await ErrorCodeAsync(response));
         Assert.Equal("ghu_first", Unprotect((await TokenAsync("access_token"))!));
         Assert.Equal("ghr_first", Unprotect((await TokenAsync("refresh_token"))!));
+    }
+
+    [Fact]
+    public async Task Enterprise_server_api_path_is_kept()
+    {
+        _settings["GitHub:ApiUrl"] = "https://ghe.test/api/v3";
+        _settings["GitHub:WebUrl"] = "https://ghe.test";
+        _github.ApiPath = "/api/v3";
+        await StartAsync(42);
+
+        var response = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("https://ghe.test/login/oauth/access_token", _github.ExchangeRequest!.RequestUri!.AbsoluteUri);
     }
 
     [Fact]

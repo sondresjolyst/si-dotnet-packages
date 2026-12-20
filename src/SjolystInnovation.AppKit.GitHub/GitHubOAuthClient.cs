@@ -65,7 +65,7 @@ internal sealed partial class GitHubOAuthClient
 
     private async Task<(GitHubTokens? Tokens, string? Error)> PostTokenRequestAsync(Dictionary<string, string> form, string what, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_options.Value.WebUrl, "/login/oauth/access_token"))
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_options.Value.WebUrl, "login/oauth/access_token"))
         {
             Content = new FormUrlEncodedContent(form),
         };
