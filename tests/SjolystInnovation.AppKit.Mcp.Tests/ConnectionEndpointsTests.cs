@@ -159,6 +159,48 @@ public sealed class ConnectionEndpointsTests
     }
 
     [Fact]
+    public async Task Get_server_returns_the_resource_url_and_the_site_name()
+    {
+        await using var host = await ResourceHost.StartAsync(o => o.SiteName = "Altinnendata");
+        var admin = await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
+
+        var response = await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", await ResourceHost.AppKitTokenAsync(host, admin));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = await ResourceHost.JsonAsync(response);
+        Assert.Equal(["name", "resourceUrl"], json.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(TestHost.ResourceUrl, json.GetProperty("resourceUrl").GetString());
+        Assert.Equal("Altinnendata", json.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Get_server_names_the_issuer_host_without_a_site_name()
+    {
+        await using var host = await ResourceHost.StartAsync();
+        var admin = await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
+
+        var response = await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", await ResourceHost.AppKitTokenAsync(host, admin));
+
+        Assert.Equal("localhost", (await ResourceHost.JsonAsync(response)).GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Get_server_needs_a_signed_in_admin()
+    {
+        await using var host = await ResourceHost.StartAsync();
+        var plain = await host.CreateUserAsync("plain@example.com");
+        await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
+        var (mcpAccess, _) = await ResourceHost.ConnectAsync(host);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", await ResourceHost.AppKitTokenAsync(host, plain))).StatusCode);
+
+        // An MCP access token is not a sign-in to the app.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", mcpAccess)).StatusCode);
+    }
+
+    [Fact]
     public async Task The_policy_and_prefix_can_be_changed()
     {
         await using var host = await ResourceHost.StartAsync(

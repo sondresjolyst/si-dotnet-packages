@@ -122,7 +122,7 @@ internal static partial class ResourceHost
     [GeneratedRegex("<input type=\"hidden\" name=\"([^\"]*)\" value=\"([^\"]*)\">")]
     private static partial Regex HiddenInput();
 
-    private static List<KeyValuePair<string, string>> Hidden(string html) =>
+    public static List<KeyValuePair<string, string>> Hidden(string html) =>
         [.. HiddenInput().Matches(html).Select(m => new KeyValuePair<string, string>(
             WebUtility.HtmlDecode(m.Groups[1].Value), WebUtility.HtmlDecode(m.Groups[2].Value)))];
 
@@ -161,21 +161,23 @@ internal static partial class ResourceHost
         return (query["code"].ToString(), verifier);
     }
 
-    public static Task<HttpResponseMessage> RedeemAsync(TestHost host, string code, string verifier) =>
+    public static Task<HttpResponseMessage> RedeemAsync(
+        TestHost host, string code, string verifier,
+        string clientId = TestHost.ClientId, string redirectUri = TestHost.Callback) =>
         host.Client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["grant_type"] = "authorization_code",
-            ["client_id"] = TestHost.ClientId,
+            ["client_id"] = clientId,
             ["code"] = code,
-            ["redirect_uri"] = TestHost.Callback,
+            ["redirect_uri"] = redirectUri,
             ["code_verifier"] = verifier,
         }));
 
-    public static Task<HttpResponseMessage> RefreshAsync(TestHost host, string refreshToken) =>
+    public static Task<HttpResponseMessage> RefreshAsync(TestHost host, string refreshToken, string clientId = TestHost.ClientId) =>
         host.Client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["grant_type"] = "refresh_token",
-            ["client_id"] = TestHost.ClientId,
+            ["client_id"] = clientId,
             ["refresh_token"] = refreshToken,
         }));
 

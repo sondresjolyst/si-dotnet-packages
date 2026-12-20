@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using OpenIddict.Abstractions;
 using SjolystInnovation.AppKit.Auth;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -13,15 +14,18 @@ namespace SjolystInnovation.AppKit.Mcp;
 /// <summary>The options for <see cref="McpConnectionEndpoints.MapAppKitMcpConnections"/>.</summary>
 public sealed class AppKitMcpConnectionOptions
 {
-    /// <summary>The authorization policy both endpoints require. Defaults to <c>Admin</c>.</summary>
+    /// <summary>The authorization policy the endpoints require. Defaults to <c>Admin</c>.</summary>
     public string Policy { get; set; } = "Admin";
 
     /// <summary>
-    /// The authentication scheme both endpoints use. Defaults to <c>Bearer</c>, the scheme of AppKit's
+    /// The authentication scheme the endpoints use. Defaults to <c>Bearer</c>, the scheme of AppKit's
     /// <c>AddAppKitJwtBearer</c>. MCP access tokens are not accepted here.
     /// </summary>
     public string AuthenticationScheme { get; set; } = JwtBearerDefaults.AuthenticationScheme;
 }
+
+/// <summary>The MCP server's address and name, as <c>GET {prefix}/server</c> returns them.</summary>
+internal sealed record McpServerAddress(string ResourceUrl, string Name);
 
 /// <summary>One connected client, as the connections API lists it.</summary>
 internal sealed record McpConnection(string Id, string? ClientName, string? ClientHost, DateTimeOffset? CreatedAt, DateTimeOffset? LastUsedAt);
@@ -37,8 +41,10 @@ public static class McpConnectionEndpoints
     /// because the connection changed at the same time, even after one retry, the answer is 409 and the client may
     /// try again. <c>clientHost</c> is the host
     /// of the client's metadata document URL, <c>clientName</c> its name and <c>lastUsedAt</c> when its newest token
-    /// was issued. Both endpoints require <see cref="AppKitMcpConnectionOptions.Policy"/> with
-    /// <see cref="AppKitMcpConnectionOptions.AuthenticationScheme"/>. Returns the group for more conventions.
+    /// was issued. <c>GET</c> <paramref name="prefix"/><c>/server</c> returns <c>{ resourceUrl, name }</c>: the
+    /// <see cref="AppKitMcpOptions.ResourceUrl"/> a user adds to an AI client, and the site name. The endpoints require
+    /// <see cref="AppKitMcpConnectionOptions.Policy"/> with <see cref="AppKitMcpConnectionOptions.AuthenticationScheme"/>.
+    /// Returns the group for more conventions.
     /// </summary>
     public static RouteGroupBuilder MapAppKitMcpConnections(
         this IEndpointRouteBuilder endpoints,
@@ -52,9 +58,13 @@ public static class McpConnectionEndpoints
         var group = endpoints.MapGroup(prefix);
         group.RequireAuthorization(new AuthorizeAttribute(options.Policy) { AuthenticationSchemes = options.AuthenticationScheme });
         group.MapGet("", ListAsync);
+        group.MapGet("server", Server);
         group.MapDelete("{id}", RevokeAsync);
         return group;
     }
+
+    private static IResult Server(IOptions<AppKitMcpOptions> options) =>
+        Results.Ok(new McpServerAddress(options.Value.ResourceUrl, AppKitMcpOAuthEndpoints.SiteName(options.Value)));
 
     private static async Task<IResult> ListAsync(
         HttpContext http,

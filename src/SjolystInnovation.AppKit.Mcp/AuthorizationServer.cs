@@ -193,7 +193,7 @@ internal sealed partial class McpClientRegistration<TContext>(
         var current = new OpenIddictApplicationDescriptor();
         await applications.PopulateAsync(current, stored, context.CancellationToken).ConfigureAwait(false);
 
-        if (!current.RedirectUris.All(u => settings.AllowedRedirectUris.Contains(u.OriginalString, StringComparer.Ordinal)))
+        if (!current.RedirectUris.All(u => McpRedirectUris.MatchesAny(u.OriginalString, settings.AllowedRedirectUris)))
         {
             LogRefused(logger, context.EndpointType, unavailable: true);
             context.Reject(error: Errors.InvalidClient, description: "The client_id is not an allowed client.");

@@ -34,6 +34,7 @@ internal interface IMcpClientResolver
 /// <summary>
 /// Resolves a client from its Client ID Metadata Document. The client_id must be an https URL on an
 /// allowlisted host, and the document must name the same client_id and at least one allowlisted redirect URI.
+/// A loopback http redirect URI in the document is allowlisted when it matches an entry except for the port.
 /// </summary>
 internal sealed partial class CimdClientResolver(
     IHttpClientFactory httpClientFactory,
@@ -211,7 +212,7 @@ internal sealed partial class CimdClientResolver(
                 .Where(e => e.ValueKind == JsonValueKind.String)
                 .Select(e => e.GetString()!)
                 .Where(uri => !uri.Contains('#', StringComparison.Ordinal)
-                    && settings.AllowedRedirectUris.Contains(uri, StringComparer.Ordinal))
+                    && McpRedirectUris.MatchesAny(uri, settings.AllowedRedirectUris))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 

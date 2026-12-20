@@ -54,7 +54,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
 | `RequiredRole` | The role a user needs to sign in through the server. |
 | `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
-| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. |
+| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. A loopback http entry matches any port, see below. |
 | `AccessTokenLifetime` | Defaults to one hour. |
 | `RefreshTokenLifetime` | Defaults to 30 days. |
 | `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |
@@ -153,6 +153,19 @@ ChatGPT is not enabled by default. Its values, for an app that wants it:
 | `AllowedClientHosts` | `chatgpt.com` |
 | `AllowedRedirectUris` | `https://chatgpt.com/connector_platform_oauth_redirect` |
 
+Claude Code is not enabled by default either. Its client metadata document is on `claude.ai`, so the host is the same as Claude's. It signs in through a local callback, so it needs two more redirect URIs:
+
+| Key | Value |
+| --- | --- |
+| `AllowedClientHosts` | `claude.ai` |
+| `AllowedRedirectUris` | `http://localhost/callback` and `http://127.0.0.1/callback` |
+
+A user adds the server with `claude mcp add --transport http <name> <url>`, where the URL is `ResourceUrl`. Then they run `/mcp` in Claude Code and choose the server to sign in. The browser then opens the login and consent pages of this server.
+
+#### Loopback redirects
+
+Claude Code listens for the callback on a random port, such as `http://localhost:53123/callback`. RFC 8252 section 7.3 says the server must accept any port for such a redirect. So a redirect URI matches an allowed or registered one that differs only in the port when both are loopback http URIs: the scheme is `http`, the host is `localhost`, `127.0.0.1` or `[::1]`, and the path and query are the same. Other addresses in 127.0.0.0/8 are not treated as loopback. Each host matches only itself, so `localhost` does not match `127.0.0.1`. An allowlist entry with a port, such as `http://localhost:6274/callback`, also matches any port, as RFC 8252 asks. Every https URI and every other http URI must match exactly, port included. The token request must repeat the redirect URI of the authorize request exactly, port included.
+
 ### Certificates
 
 Outside development the server needs two RSA certificates, one to sign tokens and one to encrypt codes and refresh tokens. Each is a PFX with no password, stored base64-encoded. Make each one like this, once with `signing` and once with `encryption`:
@@ -168,6 +181,24 @@ Put the output in `Mcp:SigningCertificate` or `Mcp:EncryptionCertificate` as a s
 ## MCP endpoint
 
 `AddAppKitMcpServer` registers the MCP server with the stateless Streamable HTTP transport and the authorization filters. Add your tools to the builder it returns. `MapAppKitMcp(path = "/mcp")` maps the endpoint. The path must be the path of `ResourceUrl`.
+
+The server announces itself by `SiteName`, or by the issuer's host when `SiteName` is not set. With `SiteName` set to `Altinnendata` it sends:
+
+| Field | Value |
+| --- | --- |
+| `serverInfo.name` | `altinnendata`, a slug of the site name |
+| `serverInfo.title` | `Altinnendata` |
+| `serverInfo.description` | `Content tools for Altinnendata.` |
+| `instructions` | `Tools for the content of Altinnendata.` |
+
+Change any of them with `AddAppKitMcpServer(o => ...)`, which runs after these defaults. The defaults replace the server info and instructions from any `Configure<McpServerOptions>` registered before `AddAppKitMcpServer`, so set them in this callback:
+
+```csharp
+builder.Services.AddAppKitMcpServer(o => o.ServerInstructions = "Content tools for Example. Drafts are never published.")
+    .WithTools<ContentTools>();
+```
+
+The name Claude lists a connector under is the one given when it is added: the name in the custom connector dialog in claude.ai, or `<name>` in `claude mcp add` for Claude Code. When the user leaves it to Claude, the name may come from the server's host instead, such as "Example MCP" for a server on `api.prod.example.com`. The user can rename the connector in Claude's connector settings. `serverInfo.title` is the server's own display name for clients that show it, and Claude reads `instructions` as guidance for using the tools.
 
 A request to the endpoint needs an access token from this server:
 
@@ -199,12 +230,13 @@ A tool the token may not use is left out of the tool list and refused when calle
 
 ## Connections API
 
-`MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account.
+`MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account, and find the MCP address.
 
 - `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null.
 - `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
+- `GET server` returns `{ resourceUrl, name }`: `ResourceUrl`, the address a user adds to an AI client, and `SiteName`, or the issuer's host when it is not set. An admin app can show these instead of deriving the address from its own API URL, which matters when the MCP endpoint is on another host.
 
-Both use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
+All three use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
 
 ## Account deletion and cleanup
 
