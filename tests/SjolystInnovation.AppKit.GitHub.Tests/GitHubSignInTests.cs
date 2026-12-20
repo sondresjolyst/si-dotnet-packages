@@ -215,6 +215,19 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Logout_removes_the_github_tokens()
+    {
+        await StartAsync(42);
+        var signIn = JsonElement.Parse(await (await SignInAsync()).Content.ReadAsStringAsync());
+
+        var response = await _client.PostAsJsonAsync("/api/auth/logout", new { refreshToken = signIn.GetProperty("refreshToken").GetString() });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        foreach (var name in new[] { "access_token", "refresh_token", "access_token_expires_at", "refresh_token_expires_at", "signed_in_at" })
+            Assert.Null(await TokenAsync(name));
+    }
+
+    [Fact]
     public async Task Code_exchange_error_in_a_200_body_fails()
     {
         await StartAsync(42);

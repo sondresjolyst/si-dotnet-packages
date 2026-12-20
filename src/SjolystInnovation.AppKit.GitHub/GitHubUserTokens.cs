@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SjolystInnovation.AppKit.Auth;
 
 namespace SjolystInnovation.AppKit.GitHub;
 
@@ -23,10 +24,19 @@ public interface IGitHubUserTokens
     /// <param name="cancellationToken">Cancels the call.</param>
     Task<string?> GetAccessTokenAsync(string userId, CancellationToken cancellationToken);
 
-    /// <summary>Removes every stored GitHub token of the user. Call it when the user signs out.</summary>
+    /// <summary>
+    /// Removes every stored GitHub token of the user. The sign-out endpoint of SjolystInnovation.AppKit.Auth already
+    /// calls it, so call it yourself only when your app ends the user's GitHub access another way.
+    /// </summary>
     /// <param name="userId">The ID of the app's user, not the GitHub user ID.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     Task RemoveTokensAsync(string userId, CancellationToken cancellationToken);
+}
+
+// Removes the GitHub tokens when the user signs out of the app.
+internal sealed class GitHubSignedOutHandler(IGitHubUserTokens tokens) : ISignedOutHandler
+{
+    public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken) => tokens.RemoveTokensAsync(userId, cancellationToken);
 }
 
 internal sealed partial class GitHubUserTokens<TUser>(

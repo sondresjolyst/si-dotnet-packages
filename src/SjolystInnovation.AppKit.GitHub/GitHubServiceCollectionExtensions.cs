@@ -17,7 +17,8 @@ public static class GitHubServiceCollectionExtensions
     /// <see cref="GitHubSignInOptions"/> bound from <paramref name="section"/> and its own <see cref="HttpClient"/>.
     /// The app fails to start without a client ID and a client secret, or with an allowed user ID that is not positive.
     /// <paramref name="newUser"/> makes the account of a person who signs in for the first time. The package then
-    /// sets its user name and email and confirms the email. It also registers <see cref="IGitHubUserTokens"/>.
+    /// sets its user name and email and confirms the email. It also registers <see cref="IGitHubUserTokens"/> and an
+    /// <see cref="ISignedOutHandler"/> that removes the user's GitHub tokens at sign-out.
     /// </summary>
     public static IServiceCollection AddAppKitGitHubSignIn<TUser>(this IServiceCollection services, IConfigurationSection section,
         Func<GitHubUser, TUser> newUser)
@@ -54,6 +55,7 @@ public static class GitHubServiceCollectionExtensions
             sp.GetRequiredService<IOptions<GitHubSignInOptions>>(),
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<ILogger<GitHubUserTokens<TUser>>>()));
+        services.AddScoped<ISignedOutHandler>(sp => new GitHubSignedOutHandler(sp.GetRequiredService<IGitHubUserTokens>()));
         return services;
     }
 }
