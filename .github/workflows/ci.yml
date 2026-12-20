@@ -18,7 +18,7 @@ jobs:
     # The seed tests start two replicas against one real PostgreSQL database.
     services:
       postgres:
-        image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+        image: postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -59,6 +59,9 @@ jobs:
       - name: Test Hosting
         run: dotnet run --project tests/SjolystInnovation.AppKit.Hosting.Tests --configuration Release --no-build
 
+      - name: Test Mcp
+        run: dotnet run --project tests/SjolystInnovation.AppKit.Mcp.Tests --configuration Release --no-build
+
       # The runner image has Google Chrome, so the Pdf tests also render through a real browser.
       - name: Test Pdf
         run: dotnet run --project tests/SjolystInnovation.AppKit.Pdf.Tests --configuration Release --no-build
@@ -87,6 +90,7 @@ jobs:
           dotnet pack src/SjolystInnovation.AppKit.Consent --configuration Release --no-build --output artifacts
           dotnet pack src/SjolystInnovation.AppKit.Email --configuration Release --no-build --output artifacts
           dotnet pack src/SjolystInnovation.AppKit.Hosting --configuration Release --no-build --output artifacts
+          dotnet pack src/SjolystInnovation.AppKit.Mcp --configuration Release --no-build --output artifacts
           dotnet pack src/SjolystInnovation.AppKit.Pdf --configuration Release --no-build --output artifacts
           dotnet pack src/SjolystInnovation.AppKit.SiteSettings --configuration Release --no-build --output artifacts
           dotnet pack src/SjolystInnovation.AppKit.Storage --configuration Release --no-build --output artifacts

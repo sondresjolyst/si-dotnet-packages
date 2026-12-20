@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>SjolystInnovation.AppKit.Mcp</PackageId>
+    <!-- x-release-please-start-version -->
+    <Version>0.1.0</Version>
+    <!-- x-release-please-end -->
+    <Description>An OAuth 2.1 authorization server and an MCP endpoint for ASP.NET Core Identity apps, so AI clients can work with an app's content as an admin user.</Description>
+    <PackageTags>mcp;oauth;openiddict;model-context-protocol</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="SjolystInnovation.AppKit.Mcp.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="OpenIddict.AspNetCore" Version="7.10.1" />
+    <PackageReference Include="OpenIddict.EntityFrameworkCore" Version="7.10.1" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SjolystInnovation.AppKit.Auth\SjolystInnovation.AppKit.Auth.csproj" />
+  </ItemGroup>
+</Project>
