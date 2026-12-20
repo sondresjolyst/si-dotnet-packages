@@ -104,9 +104,9 @@ public static class ExternalSignInEndpointsExtensions
 
         var errors = new AuthFieldErrors();
         if (string.IsNullOrWhiteSpace(body.Code))
-            errors.Required("code");
+            errors.Required("Code");
         if (string.IsNullOrWhiteSpace(body.RedirectUri))
-            errors.Required("redirectUri");
+            errors.Required("RedirectUri");
         if (errors.Any)
             return errors.ToResult();
 

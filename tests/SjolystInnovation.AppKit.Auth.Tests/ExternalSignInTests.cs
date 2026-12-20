@@ -176,8 +176,8 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var errors = (await JsonAsync(response)).GetProperty("errors");
-        Assert.True(errors.TryGetProperty("code", out _));
-        Assert.True(errors.TryGetProperty("redirectUri", out _));
+        Assert.True(errors.TryGetProperty("Code", out _));
+        Assert.True(errors.TryGetProperty("RedirectUri", out _));
         Assert.Null(_provider.Received);
     }
 }
