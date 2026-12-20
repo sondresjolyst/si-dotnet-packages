@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SjolystInnovation.AppKit.Auth;
 
@@ -16,7 +17,7 @@ public static class GitHubServiceCollectionExtensions
     /// <see cref="GitHubSignInOptions"/> bound from <paramref name="section"/> and its own <see cref="HttpClient"/>.
     /// The app fails to start without a client ID and a client secret, or with an allowed user ID that is not positive.
     /// <paramref name="newUser"/> makes the account of a person who signs in for the first time. The package then
-    /// sets its user name and email and confirms the email.
+    /// sets its user name and email and confirms the email. It also registers <see cref="IGitHubUserTokens"/>.
     /// </summary>
     public static IServiceCollection AddAppKitGitHubSignIn<TUser>(this IServiceCollection services, IConfigurationSection section,
         Func<GitHubUser, TUser> newUser)
@@ -44,6 +45,12 @@ public static class GitHubServiceCollectionExtensions
             sp.GetRequiredService<IOptions<GitHubSignInOptions>>(),
             newUser,
             sp.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IGitHubUserTokens>(sp => new GitHubUserTokens<TUser>(
+            sp.GetRequiredService<GitHubOAuthClient>(),
+            sp.GetRequiredService<UserManager<TUser>>(),
+            sp.GetRequiredService<IDataProtectionProvider>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<GitHubUserTokens<TUser>>>()));
         return services;
     }
 }

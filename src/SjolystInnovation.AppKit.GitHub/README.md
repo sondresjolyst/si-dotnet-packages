@@ -96,3 +96,22 @@ The encryption uses ASP.NET Core Data Protection with the purpose
 `SjolystInnovation.AppKit.GitHub.Tokens`. Your app must persist its Data Protection keys, for example to
 a shared folder or the database. If the keys are lost, the stored tokens can no longer be read. The tokens
 are never logged.
+
+## Use the token in background code
+
+Inject `IGitHubUserTokens` where your code acts as a signed-in user, for example in a background job.
+
+```csharp
+var token = await githubTokens.GetAccessTokenAsync(user.Id, cancellationToken);
+if (token is null)
+    return; // The user has to sign in with GitHub again.
+```
+
+The `userId` is the ID of your app's user, not the GitHub user ID. The call returns a token that is valid for
+at least five more minutes. When the stored token is closer to expiry than that, the package refreshes it with
+the refresh token and stores the new tokens. GitHub rotates the refresh token on every refresh, so the new one
+replaces the old one. Parallel calls for the same user in one process share one refresh.
+
+The call returns null when the user has no token, when the refresh token has expired, when the stored tokens
+cannot be decrypted, or when GitHub refuses the refresh. A GitHub outage or timeout also gives null and never
+throws. After a refused refresh the stored access token is removed. Only a cancelled `cancellationToken` throws.

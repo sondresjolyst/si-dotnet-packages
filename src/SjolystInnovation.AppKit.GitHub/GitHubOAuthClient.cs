@@ -40,23 +40,42 @@ internal sealed partial class GitHubOAuthClient
         };
         if (!string.IsNullOrWhiteSpace(codeVerifier))
             form["code_verifier"] = codeVerifier;
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(o.WebUrl, "/login/oauth/access_token"))
+        return await PostTokenRequestAsync(form, "the code exchange", cancellationToken);
+    }
+
+    /// <summary>Trades a refresh token for new tokens. Returns null when GitHub refuses, also when it refuses with status 200.</summary>
+    public Task<GitHubTokens?> RefreshAsync(string refreshToken, CancellationToken cancellationToken)
+    {
+        var o = _options.Value;
+        var form = new Dictionary<string, string>
+        {
+            ["client_id"] = o.ClientId,
+            ["client_secret"] = o.ClientSecret,
+            ["grant_type"] = "refresh_token",
+            ["refresh_token"] = refreshToken,
+        };
+        return PostTokenRequestAsync(form, "the token refresh", cancellationToken);
+    }
+
+    private async Task<GitHubTokens?> PostTokenRequestAsync(Dictionary<string, string> form, string what, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_options.Value.WebUrl, "/login/oauth/access_token"))
         {
             Content = new FormUrlEncodedContent(form),
         };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        var body = await SendAsync(request, "the code exchange", cancellationToken);
+        var body = await SendAsync(request, what, cancellationToken);
         if (body is not { ValueKind: JsonValueKind.Object } json)
             return null;
         if (json.TryGetProperty("error", out var error))
         {
-            Log.Refused(_logger, "the code exchange", error.ValueKind == JsonValueKind.String ? error.GetString() ?? "unknown" : "unknown");
+            Log.Refused(_logger, what, error.ValueKind == JsonValueKind.String ? error.GetString() ?? "unknown" : "unknown");
             return null;
         }
         var accessToken = Text(json, "access_token");
         if (string.IsNullOrEmpty(accessToken))
         {
-            Log.Refused(_logger, "the code exchange", "no access token");
+            Log.Refused(_logger, what, "no access token");
             return null;
         }
         return new GitHubTokens(accessToken, Text(json, "refresh_token"), Number(json, "expires_in"), Number(json, "refresh_token_expires_in"));
