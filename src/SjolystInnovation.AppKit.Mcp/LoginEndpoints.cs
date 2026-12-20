@@ -90,7 +90,9 @@ public static partial class AppKitMcpOAuthEndpoints
         var settings = options.Value;
         var texts = Texts(http, settings);
         var site = SiteName(settings);
-        if (!http.Request.HasFormContentType || !await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false))
+        // Antiforgery runs on every request first, so no request header can skip it.
+        var validRequest = await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false);
+        if (!validRequest || !http.Request.HasFormContentType)
         {
             return McpPages.BadRequest(texts, site);
         }
@@ -152,7 +154,9 @@ public static partial class AppKitMcpOAuthEndpoints
     {
         var settings = options.Value;
         var request = http.GetOpenIddictServerRequest();
-        if (request is null || !http.Request.HasFormContentType || !await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false))
+        // Antiforgery runs on every request first, so no request header can skip it.
+        var validRequest = await antiforgery.IsRequestValidAsync(http).ConfigureAwait(false);
+        if (!validRequest || request is null || !http.Request.HasFormContentType)
         {
             return McpPages.BadRequest(Texts(http, settings), SiteName(settings));
         }
