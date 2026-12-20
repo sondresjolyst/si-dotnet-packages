@@ -54,9 +54,9 @@ answers `{ token, refreshToken }` like the login endpoint.
 | `ClientId` | None | The client ID of the GitHub App. Required. |
 | `ClientSecret` | None | The client secret of the GitHub App. Required. |
 | `AllowedUserIds` | Empty | The GitHub user IDs that may sign in. Each must be positive. When the list is empty, nobody gets in. |
-| `TokenMaxAge` | None | How long after a sign-in the stored GitHub tokens may be used, for example `"30.00:00:00"`. When it has passed, the tokens are removed. Must be positive when set. |
-| `ApiUrl` | `https://api.github.com` | The API root. Point it at a fake GitHub in tests. |
-| `WebUrl` | `https://github.com` | The web root of the code exchange. Point it at a fake GitHub in tests. |
+| `TokenMaxAge` | None | How long after a sign-in the stored GitHub tokens may be used, for example `"7.00:00:00"`. When it has passed, the tokens are removed. Must be positive when set. |
+| `ApiUrl` | `https://api.github.com` | The API root. For GitHub Enterprise Server use `https://HOST/api/v3`. Point it at a fake GitHub in tests. |
+| `WebUrl` | `https://github.com` | The web root of the code exchange. For GitHub Enterprise Server use `https://HOST`. Point it at a fake GitHub in tests. |
 
 If the client ID or secret is missing, an allowed ID is not positive, or `TokenMaxAge` is not positive, the app fails to start. The error
 names the setting by its full path.
@@ -68,7 +68,8 @@ names the setting by its full path.
 3. A user already linked to that GitHub ID signs in. Otherwise the package reads the primary verified email
    from GitHub and creates the account with that address as the user name. The public profile email is
    ignored. The email is marked confirmed. `newUser` makes the user object, and the package sets the user name and email.
-4. The access token and the refresh token are stored encrypted, with their expiry times, on every sign-in.
+4. The endpoint checks the user. Only when the user may sign in are the access token and the refresh token
+   stored encrypted, with their expiry times. This happens on every sign-in.
 
 An existing account with the same email is never linked. The person gets `emailTaken` and must sign in the
 old way.
@@ -80,7 +81,8 @@ old way.
 | `emailUnavailable` | 400 | A new account needs an email and GitHub has no primary verified one. |
 | `emailTaken` | 409 | Another account already uses the email. |
 
-The endpoint adds `inactiveAccount` for locked or inactive users.
+The endpoint adds `lockedOut` with 401 for a locked user, and `inactiveAccount` with 403 for a user that
+`IsActive` or Identity refuses. Such a user gets no new stored GitHub tokens.
 
 ## Stored tokens
 
@@ -118,7 +120,9 @@ Use one dependency injection scope per job run. The service reads the user's tok
 `UserManager`, and a long-lived scope can hold stale rows.
 
 The call returns null when the user has no token, when the refresh token has expired, when the stored tokens
-cannot be decrypted, when `TokenMaxAge` has passed, or when the refresh fails. It never throws for a problem on
+cannot be decrypted, when `TokenMaxAge` has passed, when the linked GitHub user is no longer in
+`AllowedUserIds`, or when the refresh fails. For `TokenMaxAge` and a user no longer allowed, it also removes
+the tokens. It never throws for a problem on
 the GitHub side. Only a cancelled `cancellationToken` throws.
 
 ### When a refresh fails
@@ -140,5 +144,7 @@ Set `TokenMaxAge` to make the tokens live only for a while after the person sign
 `TokenMaxAge` has passed, `GetAccessTokenAsync` removes every stored GitHub token and returns null without calling
 GitHub. A sign-in without a stored `signed_in_at` counts as expired when the setting is on.
 
-Call `RemoveTokensAsync(user.Id, cancellationToken)` when the person signs out of your app. It removes every
-stored GitHub token of that user.
+Signing out with the `logout` endpoint removes every stored GitHub token of the user, so GitHub access ends
+on every device of that user. A session that just expires does not sign out, so set `TokenMaxAge` to end the
+GitHub access of those sessions too. `RemoveTokensAsync(user.Id, cancellationToken)` removes the tokens when
+your app ends the access another way.
