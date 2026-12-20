@@ -39,9 +39,7 @@ public sealed class McpServerIdentityTests
         Assert.Equal("Altinnendata", options.ServerInfo.Title);
         Assert.Equal("Content tools for Altinnendata.", options.ServerInfo.Description);
         Assert.False(string.IsNullOrEmpty(options.ServerInfo.Version));
-        Assert.Equal(
-            "Content tools for Altinnendata. Drafts are never published. The owner publishes in admin.",
-            options.ServerInstructions);
+        Assert.Equal("Tools for the content of Altinnendata.", options.ServerInstructions);
     }
 
     [Fact]
@@ -66,6 +64,20 @@ public sealed class McpServerIdentityTests
         Assert.Equal("altinnendata-cms", options.ServerInfo!.Name);
         Assert.Equal("Altinnendata CMS", options.ServerInfo.Title);
         Assert.Equal("Other instructions.", options.ServerInstructions);
+    }
+
+    [Fact]
+    public void The_defaults_replace_an_earlier_configure()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddOptions<AppKitMcpOptions>().Configure(o => o.SiteName = "Altinnendata");
+        services.Configure<McpServerOptions>(o => o.ServerInstructions = "Earlier.");
+        services.AddAppKitMcpServer();
+
+        var options = services.BuildServiceProvider().GetRequiredService<IOptions<McpServerOptions>>().Value;
+
+        Assert.Equal("Tools for the content of Altinnendata.", options.ServerInstructions);
     }
 
     [Theory]
@@ -96,12 +108,12 @@ public sealed class McpServerIdentityTests
         var result = JsonElement.Parse(json).GetProperty("result");
         Assert.Equal("Altinnendata", result.GetProperty("serverInfo").GetProperty("title").GetString());
         Assert.Equal("altinnendata", result.GetProperty("serverInfo").GetProperty("name").GetString());
-        Assert.StartsWith("Content tools for Altinnendata.", result.GetProperty("instructions").GetString()!, StringComparison.Ordinal);
+        Assert.Equal("Tools for the content of Altinnendata.", result.GetProperty("instructions").GetString());
 
         // The SDK client negotiates the newest revision it can, and sees the same.
         await using var client = await ResourceHost.McpClientAsync(host, access);
         Assert.NotNull(client.ServerInfo);
         Assert.Equal("Altinnendata", client.ServerInfo.Title);
-        Assert.StartsWith("Content tools for Altinnendata.", client.ServerInstructions ?? "", StringComparison.Ordinal);
+        Assert.Equal("Tools for the content of Altinnendata.", client.ServerInstructions);
     }
 }

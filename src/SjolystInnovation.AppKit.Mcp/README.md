@@ -189,12 +189,12 @@ The server announces itself by `SiteName`, or by the issuer's host when `SiteNam
 | `serverInfo.name` | `altinnendata`, a slug of the site name |
 | `serverInfo.title` | `Altinnendata` |
 | `serverInfo.description` | `Content tools for Altinnendata.` |
-| `instructions` | `Content tools for Altinnendata. Drafts are never published. The owner publishes in admin.` |
+| `instructions` | `Tools for the content of Altinnendata.` |
 
-Change any of them with `AddAppKitMcpServer(o => ...)`, which runs after these defaults:
+Change any of them with `AddAppKitMcpServer(o => ...)`, which runs after these defaults. The defaults replace the server info and instructions from any `Configure<McpServerOptions>` registered before `AddAppKitMcpServer`, so set them in this callback:
 
 ```csharp
-builder.Services.AddAppKitMcpServer(o => o.ServerInstructions = "Tools for the shop's product texts.")
+builder.Services.AddAppKitMcpServer(o => o.ServerInstructions = "Content tools for Example. Drafts are never published.")
     .WithTools<ContentTools>();
 ```
 

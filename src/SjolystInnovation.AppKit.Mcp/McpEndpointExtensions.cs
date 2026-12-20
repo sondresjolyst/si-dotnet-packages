@@ -46,7 +46,8 @@ public static class McpEndpointExtensions
     /// Registers the MCP server as <see cref="AddAppKitMcpServer(IServiceCollection)"/> does. The server announces
     /// itself by <see cref="AppKitMcpOptions.SiteName"/>: the title is the site name, the name is a slug of it, and the
     /// description and instructions say that it holds the site's content tools. <paramref name="configure"/> runs
-    /// after that, so it can change the server info, the instructions or any other server option.
+    /// after that, so it can change the server info, the instructions or any other server option. The defaults are
+    /// applied after any <c>Configure&lt;McpServerOptions&gt;</c> registered before this call, so set them here.
     /// </summary>
     public static IMcpServerBuilder AddAppKitMcpServer(this IServiceCollection services, Action<McpServerOptions> configure)
     {
@@ -101,7 +102,7 @@ internal static class McpServerIdentity
             Description = $"Content tools for {site}.",
             Version = options.ServerInfo?.Version ?? Version(),
         };
-        options.ServerInstructions = $"Content tools for {site}. Drafts are never published. The owner publishes in admin.";
+        options.ServerInstructions = $"Tools for the content of {site}.";
     }
 
     /// <summary>Lower-case ASCII letters and digits, with a hyphen for every run of anything else.</summary>
