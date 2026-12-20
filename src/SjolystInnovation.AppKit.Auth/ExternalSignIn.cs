@@ -118,6 +118,10 @@ public static class ExternalSignInEndpointsExtensions
             return AuthResults.Error(AuthErrorCodes.InactiveAccount, "This account is not active.", StatusCodes.Status403Forbidden);
 
         var users = services.GetRequiredService<UserManager<TUser>>();
+        if (await users.IsLockedOutAsync(user))
+            return AuthResults.Error(AuthErrorCodes.LockedOut, "Too many failed attempts. This login is temporarily locked, try again later.", StatusCodes.Status401Unauthorized);
+        if (!await services.GetRequiredService<SignInManager<TUser>>().CanSignInAsync(user))
+            return AuthResults.Error(AuthErrorCodes.InactiveAccount, "This account cannot sign in.", StatusCodes.Status403Forbidden);
         var token = services.GetRequiredService<IJwtTokenService>().Build(user, await users.GetRolesAsync(user));
         var refreshToken = await services.GetRequiredService<IRefreshTokenService>().IssueAsync(user.Id, http.RequestAborted);
         await services.GetRequiredService<TContext>().SaveChangesAsync(http.RequestAborted);

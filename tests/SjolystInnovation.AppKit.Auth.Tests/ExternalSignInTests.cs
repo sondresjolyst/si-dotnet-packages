@@ -59,7 +59,7 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         await _connection.DisposeAsync();
     }
 
-    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null)
+    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, Action<IdentityOptions>? identity = null)
     {
         _host = new HostBuilder()
             .ConfigureWebHost(web => web
@@ -76,6 +76,8 @@ public sealed class ExternalSignInTests : IAsyncDisposable
                     s.AddAppKitAuth<IdentityTestDbContext>(context.Configuration.GetSection("Jwt"));
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(new NoEmails());
                     s.AddSingleton<IAppKitExternalSignIn<IdentityTestUser>>(_provider);
+                    if (identity is not null)
+                        s.Configure(identity);
                     s.AddRouting();
                 })
                 .Configure(app =>
@@ -91,11 +93,11 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         _client = _host.GetTestClient();
     }
 
-    private async Task<IdentityTestUser> UserAsync(string id = "u1")
+    private async Task<IdentityTestUser> UserAsync(string id = "u1", bool confirmed = false, DateTimeOffset? lockoutEnd = null)
     {
         using var scope = _host!.Services.CreateScope();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityTestUser>>();
-        var user = new IdentityTestUser { Id = id, UserName = id, Email = $"{id}@example.invalid" };
+        var user = new IdentityTestUser { Id = id, UserName = id, Email = $"{id}@example.invalid", EmailConfirmed = confirmed, LockoutEnd = lockoutEnd };
         Assert.True((await users.CreateAsync(user)).Succeeded);
         return user;
     }
@@ -179,5 +181,33 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.True(errors.TryGetProperty("Code", out _));
         Assert.True(errors.TryGetProperty("RedirectUri", out _));
         Assert.Null(_provider.Received);
+    }
+
+    [Fact]
+    public async Task Locked_out_user_is_refused()
+    {
+        await StartAsync();
+        var user = await UserAsync(lockoutEnd: DateTimeOffset.UtcNow.AddHours(1));
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("lockedOut", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task User_who_cannot_sign_in_is_refused()
+    {
+        await StartAsync(identity: o => o.SignIn.RequireConfirmedEmail = true);
+        var user = await UserAsync(confirmed: false);
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
     }
 }
