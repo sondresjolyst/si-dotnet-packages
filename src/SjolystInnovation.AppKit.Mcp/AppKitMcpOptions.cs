@@ -123,6 +123,12 @@ public sealed class AppKitMcpOptions
             {
                 problems.Add($"Redirect URI {uri} must be https or loopback.");
             }
+
+            // RFC 6749 section 3.1.2 forbids a fragment in a redirect URI.
+            if (uri.Contains('#', StringComparison.Ordinal))
+            {
+                problems.Add($"Redirect URI {uri} must not have a fragment.");
+            }
         }
 
         return problems;

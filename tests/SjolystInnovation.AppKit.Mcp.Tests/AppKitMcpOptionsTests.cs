@@ -92,6 +92,17 @@ public class AppKitMcpOptionsTests
     }
 
     [Theory]
+    [InlineData("https://claude.ai/api/mcp/auth_callback#")]
+    [InlineData("https://claude.ai/api/mcp/auth_callback#x")]
+    [InlineData("http://localhost:6274/callback#x")]
+    public void Redirect_uris_must_not_have_a_fragment(string uri)
+    {
+        var o = Valid();
+        o.AllowedRedirectUris.Add(uri);
+        Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("fragment", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("http://localhost:6274/callback")]
     [InlineData("http://127.0.0.1:6274/callback")]
     [InlineData("http://[::1]:6274/callback")]

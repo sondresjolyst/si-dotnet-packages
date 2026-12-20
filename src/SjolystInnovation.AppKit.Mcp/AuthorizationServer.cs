@@ -200,8 +200,10 @@ internal sealed partial class McpClientRegistration<TContext>(
             return;
         }
 
+        // A confirmation time in the future cannot come from this server's clock, so it counts as stale.
         var confirmedAt = ConfirmedAt(current);
-        if (confirmedAt is null || _time.GetUtcNow() - confirmedAt.Value > settings.StoredClientGrace)
+        var now = _time.GetUtcNow();
+        if (confirmedAt is null || confirmedAt.Value > now || now - confirmedAt.Value > settings.StoredClientGrace)
         {
             // RFC 6749 lists no "try again later" error for the token endpoint. temporarily_unavailable is the
             // registered OAuth error with that meaning, so a client keeps its refresh token and retries, where
@@ -282,8 +284,9 @@ internal sealed partial class McpClientRegistration<TContext>(
                 // Keep the stored time while it is less than an hour old, so a successful resolve does not write
                 // the row on every request. Same then sees no difference.
                 var confirmedAt = ConfirmedAt(current);
+                var now = _time.GetUtcNow();
                 desired.Properties[ConfirmedAtProperty] =
-                    confirmedAt is not null && _time.GetUtcNow() - confirmedAt.Value < ConfirmedAtRefresh
+                    confirmedAt is not null && confirmedAt.Value <= now && now - confirmedAt.Value < ConfirmedAtRefresh
                         ? current.Properties[ConfirmedAtProperty]
                         : ConfirmedNow();
                 if (!Same(current, desired))

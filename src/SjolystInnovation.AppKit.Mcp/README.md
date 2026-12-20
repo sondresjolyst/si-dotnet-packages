@@ -54,7 +54,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
 | `RequiredRole` | The role a user needs to sign in through the server. |
 | `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
-| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback. |
+| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. |
 | `AccessTokenLifetime` | Defaults to one hour. |
 | `RefreshTokenLifetime` | Defaults to 30 days. |
 | `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |

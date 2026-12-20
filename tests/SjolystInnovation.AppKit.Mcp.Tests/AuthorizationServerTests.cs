@@ -694,6 +694,31 @@ public sealed class AuthorizationServerTests
     }
 
     [Fact]
+    public async Task A_refresh_while_unavailable_with_a_confirmation_time_in_the_future_is_temporarily_unavailable()
+    {
+        var (host, _) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        using (var scope = host.Services.CreateScope())
+        {
+            var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+            var application = (await applications.FindByClientIdAsync(TestHost.ClientId))!;
+            var descriptor = new OpenIddictApplicationDescriptor();
+            await applications.PopulateAsync(descriptor, application);
+            descriptor.Properties[McpClientRegistration<McpTestDbContext>.ConfirmedAtProperty] = JsonSerializer.SerializeToElement(
+                host.Time.GetUtcNow().AddYears(1).UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+            await applications.UpdateAsync(application, descriptor);
+        }
+
+        host.Clients.MakeUnavailable(TestHost.ClientId);
+        var response = await RefreshAsync(host, refreshToken);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("temporarily_unavailable", (await JsonAsync(response)).GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task A_refresh_while_unavailable_for_a_client_with_a_redirect_no_longer_allowed_is_invalid_client()
     {
         var (host, _) = await StartSignedInAsync();
