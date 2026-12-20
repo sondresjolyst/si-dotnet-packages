@@ -182,6 +182,24 @@ Put the output in `Mcp:SigningCertificate` or `Mcp:EncryptionCertificate` as a s
 
 `AddAppKitMcpServer` registers the MCP server with the stateless Streamable HTTP transport and the authorization filters. Add your tools to the builder it returns. `MapAppKitMcp(path = "/mcp")` maps the endpoint. The path must be the path of `ResourceUrl`.
 
+The server announces itself by `SiteName`, or by the issuer's host when `SiteName` is not set. With `SiteName` set to `Altinnendata` it sends:
+
+| Field | Value |
+| --- | --- |
+| `serverInfo.name` | `altinnendata`, a slug of the site name |
+| `serverInfo.title` | `Altinnendata` |
+| `serverInfo.description` | `Content tools for Altinnendata.` |
+| `instructions` | `Content tools for Altinnendata. Drafts are never published. The owner publishes in admin.` |
+
+Change any of them with `AddAppKitMcpServer(o => ...)`, which runs after these defaults:
+
+```csharp
+builder.Services.AddAppKitMcpServer(o => o.ServerInstructions = "Tools for the shop's product texts.")
+    .WithTools<ContentTools>();
+```
+
+The name Claude lists a connector under is the one given when it is added: the name in the custom connector dialog in claude.ai, or `<name>` in `claude mcp add` for Claude Code. When the user leaves it to Claude, the name may come from the server's host instead, such as "Tumogroup MCP" for a server on `api.prod.tumogroup.com`. The user can rename the connector in Claude's connector settings. `serverInfo.title` is the server's own display name for clients that show it, and Claude reads `instructions` as guidance for using the tools.
+
 A request to the endpoint needs an access token from this server:
 
 - The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
