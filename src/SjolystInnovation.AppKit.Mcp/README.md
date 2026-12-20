@@ -54,7 +54,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
 | `RequiredRole` | The role a user needs to sign in through the server. |
 | `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
-| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. |
+| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. A loopback http entry matches any port, see below. |
 | `AccessTokenLifetime` | Defaults to one hour. |
 | `RefreshTokenLifetime` | Defaults to 30 days. |
 | `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |
@@ -152,6 +152,19 @@ ChatGPT is not enabled by default. Its values, for an app that wants it:
 | --- | --- |
 | `AllowedClientHosts` | `chatgpt.com` |
 | `AllowedRedirectUris` | `https://chatgpt.com/connector_platform_oauth_redirect` |
+
+Claude Code is not enabled by default either. Its client metadata document is on `claude.ai`, so the host is the same as Claude's. It signs in through a local callback, so it needs two more redirect URIs:
+
+| Key | Value |
+| --- | --- |
+| `AllowedClientHosts` | `claude.ai` |
+| `AllowedRedirectUris` | `http://localhost/callback` and `http://127.0.0.1/callback` |
+
+A user adds the server with `claude mcp add --transport http <name> <url>`, where the URL is `ResourceUrl`. Then they run `/mcp` in Claude Code and choose the server to sign in. The browser then opens the login and consent pages of this server.
+
+#### Loopback redirects
+
+Claude Code listens for the callback on a random port, such as `http://localhost:53123/callback`. RFC 8252 section 7.3 says the server must accept any port for such a redirect. So a redirect URI matches an allowed or registered one that differs only in the port when both are loopback http URIs: the scheme is `http`, the host is `localhost`, `127.0.0.1` or `[::1]`, and the path and query are the same. Other addresses in 127.0.0.0/8 are not treated as loopback. Each host matches only itself, so `localhost` does not match `127.0.0.1`. Every https URI and every other http URI must match exactly, port included. The token request must repeat the redirect URI of the authorize request exactly, port included.
 
 ### Certificates
 

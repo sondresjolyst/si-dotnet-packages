@@ -105,6 +105,49 @@ public class ClientMetadataTests
     }
 
     [Fact]
+    public async Task Keeps_portless_loopback_redirects_on_the_allowlist()
+    {
+        var options = Options();
+        options.AllowedRedirectUris.Add("http://localhost/callback");
+        options.AllowedRedirectUris.Add("http://127.0.0.1/callback");
+        var handler = Json(Doc(redirects: ["http://localhost/callback", "http://127.0.0.1/callback"]));
+
+        var result = await Resolver(handler, options).ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.NotNull(result.Client);
+        Assert.Equal(["http://localhost/callback", "http://127.0.0.1/callback"], result.Client.RedirectUris);
+    }
+
+    [Fact]
+    public async Task A_loopback_redirect_with_a_port_matches_a_portless_allowlist_entry()
+    {
+        var options = Options();
+        options.AllowedRedirectUris.Add("http://localhost/callback");
+        var handler = Json(Doc(redirects:
+        [
+            "http://localhost:8080/callback",
+            "http://localhost:8080/other",
+            "http://127.0.0.1:8080/callback",
+            "https://localhost:8080/callback",
+        ]));
+
+        var result = await Resolver(handler, options).ResolveAsync(ClientId, CancellationToken.None);
+
+        Assert.NotNull(result.Client);
+        Assert.Equal(["http://localhost:8080/callback"], result.Client.RedirectUris);
+    }
+
+    [Fact]
+    public async Task An_https_redirect_with_another_port_is_not_on_the_allowlist()
+    {
+        var handler = Json(Doc(redirects: ["https://claude.ai:8443/api/mcp/auth_callback"]));
+        var result = await Resolve(handler);
+
+        Assert.Null(result.Client);
+        Assert.NotNull(result.Error);
+    }
+
+    [Fact]
     public async Task A_redirect_uri_with_a_fragment_is_not_allowed()
     {
         var options = Options();

@@ -82,6 +82,9 @@ public static class McpServiceCollectionExtensions
                     .SetOrder(OpenIddictServerHandlers.Exchange.AttachPrincipal.Descriptor.Order + 500)
                     .SetType(OpenIddictServerHandlerType.Custom)
                     .Build());
+                // The same check, with loopback http redirects matched on any port.
+                server.RemoveEventHandler(OpenIddictServerHandlers.Authentication.ValidateClientRedirectUri.Descriptor);
+                server.AddEventHandler(McpValidateClientRedirectUri.Descriptor);
                 server.AddEventHandler(RequireMcpResource.Descriptor);
                 server.AddEventHandler(RequireContentScope.Descriptor);
                 server.AddEventHandler(OpenIddictServerHandlerDescriptor.CreateBuilder<OpenIddictServerEvents.ProcessSignInContext>()

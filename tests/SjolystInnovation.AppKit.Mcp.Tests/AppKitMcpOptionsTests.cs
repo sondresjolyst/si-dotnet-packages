@@ -92,6 +92,18 @@ public class AppKitMcpOptionsTests
     }
 
     [Theory]
+    [InlineData("http://localhost/callback")]
+    [InlineData("http://127.0.0.1/callback")]
+    [InlineData("http://[::1]/callback")]
+    [InlineData("http://localhost:6274/callback")]
+    public void Portless_and_ported_loopback_redirect_uris_are_valid_in_production(string uri)
+    {
+        var o = Valid();
+        o.AllowedRedirectUris.Add(uri);
+        Assert.Empty(AppKitMcpOptions.Validate(o, isDevelopment: false));
+    }
+
+    [Theory]
     [InlineData("https://claude.ai/api/mcp/auth_callback#")]
     [InlineData("https://claude.ai/api/mcp/auth_callback#x")]
     [InlineData("http://localhost:6274/callback#x")]

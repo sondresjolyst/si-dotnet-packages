@@ -133,8 +133,12 @@ public static partial class AppKitMcpOAuthEndpoints
 
         // OpenIddict has checked the request, so the redirect URI is one the client registered and the allowlist holds.
         var redirect = new Uri(request.RedirectUri!, UriKind.Absolute);
-        var host = redirect.IsDefaultPort ? redirect.IdnHost : redirect.IdnHost + ":" + redirect.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var origin = redirect.Scheme + "://" + host;
+        var authority = redirect.HostNameType == UriHostNameType.IPv6 ? redirect.Host : redirect.IdnHost;
+        var hostAndPort = redirect.IsDefaultPort ? authority : authority + ":" + redirect.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var origin = redirect.Scheme + "://" + hostAndPort;
+
+        // A loopback redirect goes to a random port that tells the user nothing, so the page names the host alone.
+        var host = McpRedirectUris.TrySplitLoopback(request.RedirectUri!, out var loopbackHost, out _) ? loopbackHost : hostAndPort;
         return McpPages.Consent(
             Texts(http, settings),
             SiteName(settings),
