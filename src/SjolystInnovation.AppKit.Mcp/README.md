@@ -230,12 +230,13 @@ A tool the token may not use is left out of the tool list and refused when calle
 
 ## Connections API
 
-`MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account.
+`MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account, and find the MCP address.
 
 - `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null.
 - `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
+- `GET server` returns `{ resourceUrl, name }`: `ResourceUrl`, the address a user adds to an AI client, and `SiteName`, or the issuer's host when it is not set. An admin app can show these instead of deriving the address from its own API URL, which matters when the MCP endpoint is on another host.
 
-Both use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
+All three use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
 
 ## Account deletion and cleanup
 
