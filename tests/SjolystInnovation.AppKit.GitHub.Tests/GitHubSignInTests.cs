@@ -190,6 +190,16 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Sign_in_stores_the_sign_in_time()
+    {
+        await StartAsync(42);
+
+        Assert.Equal(HttpStatusCode.OK, (await SignInAsync()).StatusCode);
+
+        Assert.Equal("2026-12-20T12:00:00.0000000Z", await TokenAsync("signed_in_at"));
+    }
+
+    [Fact]
     public async Task Second_sign_in_finds_the_linked_user_and_replaces_tokens()
     {
         await StartAsync(42);

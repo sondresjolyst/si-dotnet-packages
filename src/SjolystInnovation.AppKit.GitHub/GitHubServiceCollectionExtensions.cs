@@ -32,6 +32,7 @@ public static class GitHubServiceCollectionExtensions
             .Validate(o => !string.IsNullOrWhiteSpace(o.ClientId), $"{path}:ClientId is required.")
             .Validate(o => !string.IsNullOrWhiteSpace(o.ClientSecret), $"{path}:ClientSecret is required.")
             .Validate(o => o.AllowedUserIds.All(id => id > 0), $"{path}:AllowedUserIds must hold positive GitHub user IDs.")
+            .Validate(o => o.TokenMaxAge is null or { Ticks: > 0 }, $"{path}:TokenMaxAge must be positive.")
             .Validate(o => o.ApiUrl.IsAbsoluteUri, $"{path}:ApiUrl must be an absolute URL.")
             .Validate(o => o.WebUrl.IsAbsoluteUri, $"{path}:WebUrl must be an absolute URL.")
             .ValidateOnStart();
@@ -50,6 +51,7 @@ public static class GitHubServiceCollectionExtensions
             sp.GetRequiredService<UserManager<TUser>>(),
             sp.GetRequiredService<IDataProtectionProvider>(),
             sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<IOptions<GitHubSignInOptions>>(),
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<ILogger<GitHubUserTokens<TUser>>>()));
         return services;

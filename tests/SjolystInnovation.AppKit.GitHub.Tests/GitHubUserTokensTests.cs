@@ -67,15 +67,19 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
         await _connection.DisposeAsync();
     }
 
-    private async Task StartAsync(DateTimeOffset accessExpires, DateTimeOffset? refreshExpires = null)
+    private async Task StartAsync(DateTimeOffset accessExpires, DateTimeOffset? refreshExpires = null,
+        TimeSpan? maxAge = null, DateTimeOffset? signedIn = null, bool noSignedIn = false)
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        var settings = new Dictionary<string, string?>
         {
             ["GitHub:ClientId"] = "client-id",
             ["GitHub:ClientSecret"] = "client-secret",
             ["GitHub:ApiUrl"] = "https://api.github.test",
             ["GitHub:WebUrl"] = "https://github.test",
-        }).Build();
+        };
+        if (maxAge is { } cap)
+            settings["GitHub:TokenMaxAge"] = cap.ToString("c", CultureInfo.InvariantCulture);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var s = new ServiceCollection();
         s.AddLogging();
         s.AddDbContext<GitHubTokenTestDbContext>(o => o.UseSqlite(_connection));
@@ -97,6 +101,8 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
         await SetAsync(users, user, "access_token_expires_at", Iso(accessExpires));
         if (refreshExpires is { } r)
             await SetAsync(users, user, "refresh_token_expires_at", Iso(r));
+        if (!noSignedIn)
+            await SetAsync(users, user, "signed_in_at", Iso(signedIn ?? Now.AddMinutes(-10)));
     }
 
     private static string Iso(DateTimeOffset value) => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
@@ -225,6 +231,61 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
 
         Assert.Null(await GetAsync());
         Assert.Equal(0, _github.Calls);
+    }
+
+    [Fact]
+    public async Task Tokens_past_the_max_age_are_removed_without_calling_github()
+    {
+        await StartAsync(Now.AddMinutes(2), Now.AddDays(100), maxAge: TimeSpan.FromHours(1), signedIn: Now.AddHours(-2));
+
+        Assert.Null(await GetAsync());
+
+        Assert.Equal(0, _github.Calls);
+        await AssertNoTokensAsync();
+    }
+
+    [Fact]
+    public async Task Missing_sign_in_time_counts_as_past_the_max_age()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100), maxAge: TimeSpan.FromHours(1), noSignedIn: true);
+
+        Assert.Null(await GetAsync());
+
+        await AssertNoTokensAsync();
+    }
+
+    [Fact]
+    public async Task Tokens_inside_the_max_age_are_used()
+    {
+        await StartAsync(Now.AddMinutes(2), Now.AddDays(100), maxAge: TimeSpan.FromHours(1), signedIn: Now.AddMinutes(-30));
+
+        Assert.Equal("ghu_new", await GetAsync());
+        Assert.NotNull(await StoredAsync("refresh_token"));
+    }
+
+    [Fact]
+    public async Task Without_a_max_age_old_sign_ins_keep_their_tokens()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100), signedIn: Now.AddDays(-90));
+
+        Assert.Equal("ghu_old", await GetAsync());
+    }
+
+    [Fact]
+    public async Task Remove_tokens_deletes_every_stored_github_token()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100));
+
+        using (var scope = _services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IGitHubUserTokens>().RemoveTokensAsync(_userId, CancellationToken.None);
+
+        await AssertNoTokensAsync();
+    }
+
+    private async Task AssertNoTokensAsync()
+    {
+        foreach (var name in new[] { "access_token", "refresh_token", "access_token_expires_at", "refresh_token_expires_at", "signed_in_at" })
+            Assert.Null(await StoredAsync(name));
     }
 
     [Fact]

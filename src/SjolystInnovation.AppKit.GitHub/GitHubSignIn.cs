@@ -28,10 +28,13 @@ public static class GitHubSignIn
     /// <summary>The token name of the refresh token expiry, an ISO 8601 UTC time.</summary>
     public const string RefreshTokenExpiresAtName = "refresh_token_expires_at";
 
+    /// <summary>The token name of the sign-in time, an ISO 8601 UTC time. It is not encrypted.</summary>
+    public const string SignedInAtName = "signed_in_at";
+
     /// <summary>Every token name the package stores.</summary>
     internal static readonly string[] AllTokenNames =
     [
-        AccessTokenName, RefreshTokenName, AccessTokenExpiresAtName, RefreshTokenExpiresAtName,
+        AccessTokenName, RefreshTokenName, AccessTokenExpiresAtName, RefreshTokenExpiresAtName, SignedInAtName,
     ];
 
     /// <summary>The Data Protection purpose of the stored tokens.</summary>
@@ -114,6 +117,7 @@ internal sealed class GitHubSignInProvider<TUser>(
             await SetAsync(user, GitHubSignIn.RefreshTokenName, tokens.RefreshToken is null ? null : _protector.Protect(tokens.RefreshToken)),
             await SetAsync(user, GitHubSignIn.AccessTokenExpiresAtName, At(now, tokens.ExpiresIn)),
             await SetAsync(user, GitHubSignIn.RefreshTokenExpiresAtName, At(now, tokens.RefreshTokenExpiresIn)),
+            await SetAsync(user, GitHubSignIn.SignedInAtName, At(now, 0)),
         };
         return results.All(r => r.Succeeded);
     }

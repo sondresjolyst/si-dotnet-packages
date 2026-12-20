@@ -54,10 +54,11 @@ answers `{ token, refreshToken }` like the login endpoint.
 | `ClientId` | None | The client ID of the GitHub App. Required. |
 | `ClientSecret` | None | The client secret of the GitHub App. Required. |
 | `AllowedUserIds` | Empty | The GitHub user IDs that may sign in. Each must be positive. When the list is empty, nobody gets in. |
+| `TokenMaxAge` | None | How long after a sign-in the stored GitHub tokens may be used, for example `"30.00:00:00"`. When it has passed, the tokens are removed. Must be positive when set. |
 | `ApiUrl` | `https://api.github.com` | The API root. Point it at a fake GitHub in tests. |
 | `WebUrl` | `https://github.com` | The web root of the code exchange. Point it at a fake GitHub in tests. |
 
-If the client ID or secret is missing, or an allowed ID is not positive, the app fails to start. The error
+If the client ID or secret is missing, an allowed ID is not positive, or `TokenMaxAge` is not positive, the app fails to start. The error
 names the setting by its full path.
 
 ## What happens at sign-in
@@ -91,6 +92,7 @@ The tokens are stored with `UserManager` under the login provider `GitHub`.
 | `refresh_token` | The refresh token, encrypted. Left out when GitHub gives none. |
 | `access_token_expires_at` | When the access token expires, ISO 8601 in UTC. |
 | `refresh_token_expires_at` | When the refresh token expires, ISO 8601 in UTC. |
+| `signed_in_at` | When the person last signed in, ISO 8601 in UTC. Not encrypted. |
 
 The encryption uses ASP.NET Core Data Protection with the purpose
 `SjolystInnovation.AppKit.GitHub.Tokens`. Your app must persist its Data Protection keys, for example to
@@ -108,10 +110,35 @@ if (token is null)
 ```
 
 The `userId` is the ID of your app's user, not the GitHub user ID. The call returns a token that is valid for
-at least five more minutes. When the stored token is closer to expiry than that, the package refreshes it with
-the refresh token and stores the new tokens. GitHub rotates the refresh token on every refresh, so the new one
-replaces the old one. Parallel calls for the same user in one process share one refresh.
+at least five more minutes. When the stored token is closer to expiry than that, or is missing while a refresh
+token exists, the package refreshes it with the refresh token and stores the new tokens. GitHub rotates the
+refresh token on every refresh, so the new one replaces the old one.
+
+Use one dependency injection scope per job run. The service reads the user's tokens through the scope's
+`UserManager`, and a long-lived scope can hold stale rows.
 
 The call returns null when the user has no token, when the refresh token has expired, when the stored tokens
-cannot be decrypted, or when GitHub refuses the refresh. A GitHub outage or timeout also gives null and never
-throws. After a refused refresh the stored access token is removed. Only a cancelled `cancellationToken` throws.
+cannot be decrypted, when `TokenMaxAge` has passed, or when the refresh fails. It never throws for a problem on
+the GitHub side. Only a cancelled `cancellationToken` throws.
+
+### When a refresh fails
+
+- A timeout, a network error or a 5xx from GitHub removes nothing. The call returns null and the next call tries again.
+- When GitHub answers `bad_refresh_token`, the refresh token can never work again. The package removes the stored
+  tokens, and the person must sign in again.
+- Parallel calls for one user in one process share one refresh. Across processes, the call that loses a refresh
+  race gets `bad_refresh_token`, because the winner has already rotated the token. The loser then reads the stored
+  tokens again. When the refresh token has changed, it keeps them and returns the winner's access token if it is
+  still valid.
+- If GitHub refreshes the tokens but the save to your database fails, the rotated refresh token can be lost. The
+  call still returns the new access token and logs a warning. The person then has to sign in again after that
+  access token expires.
+
+### Limit how long tokens live
+
+Set `TokenMaxAge` to make the tokens live only for a while after the person signs in. Once `signed_in_at` plus
+`TokenMaxAge` has passed, `GetAccessTokenAsync` removes every stored GitHub token and returns null without calling
+GitHub. A sign-in without a stored `signed_in_at` counts as expired when the setting is on.
+
+Call `RemoveTokensAsync(user.Id, cancellationToken)` when the person signs out of your app. It removes every
+stored GitHub token of that user.

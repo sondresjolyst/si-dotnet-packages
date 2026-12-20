@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace SjolystInnovation.AppKit.GitHub;
 
@@ -14,12 +15,18 @@ public interface IGitHubUserTokens
     /// <summary>
     /// Returns the GitHub access token of the user, valid for at least five more minutes. An access token that
     /// is close to expiry is refreshed first. Returns null when the user has no token, when the token cannot be
-    /// read, or when GitHub refuses the refresh. A failure on the GitHub side never throws. Only a cancelled
+    /// read, when <see cref="GitHubSignInOptions.TokenMaxAge"/> has passed since the sign-in (the tokens are then
+    /// removed), or when GitHub refuses the refresh. A failure on the GitHub side never throws. Only a cancelled
     /// <paramref name="cancellationToken"/> does.
     /// </summary>
     /// <param name="userId">The ID of the app's user, not the GitHub user ID.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     Task<string?> GetAccessTokenAsync(string userId, CancellationToken cancellationToken);
+
+    /// <summary>Removes every stored GitHub token of the user. Call it when the user signs out.</summary>
+    /// <param name="userId">The ID of the app's user, not the GitHub user ID.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    Task RemoveTokensAsync(string userId, CancellationToken cancellationToken);
 }
 
 internal sealed partial class GitHubUserTokens<TUser>(
@@ -27,6 +34,7 @@ internal sealed partial class GitHubUserTokens<TUser>(
     UserManager<TUser> users,
     IDataProtectionProvider dataProtection,
     TimeProvider time,
+    IOptions<GitHubSignInOptions> options,
     IServiceScopeFactory scopes,
     ILogger<GitHubUserTokens<TUser>> logger) : IGitHubUserTokens
     where TUser : IdentityUser
@@ -48,12 +56,42 @@ internal sealed partial class GitHubUserTokens<TUser>(
             var user = await users.FindByIdAsync(userId);
             if (user is null)
                 return null;
+            if (await IsPastMaxAgeAsync(user))
+            {
+                await RemoveAllAsync(users, user);
+                return null;
+            }
             return await GetOrRefreshAsync(user, cancellationToken);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    public async Task RemoveTokensAsync(string userId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        var gate = Locks.GetOrAdd(userId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (await users.FindByIdAsync(userId) is { } user)
+                await RemoveAllAsync(users, user);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    // With a cap, a missing sign-in time counts as passed.
+    private async Task<bool> IsPastMaxAgeAsync(TUser user)
+    {
+        if (options.Value.TokenMaxAge is not { } maxAge)
+            return false;
+        var signedIn = ParseTime(await users.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.SignedInAtName));
+        return signedIn is null || signedIn.Value + maxAge <= time.GetUtcNow();
     }
 
     private async Task<string?> GetOrRefreshAsync(TUser user, CancellationToken cancellationToken)
