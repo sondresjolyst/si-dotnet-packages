@@ -16,7 +16,8 @@ public interface IGitHubUserTokens
     /// <summary>
     /// Returns the GitHub access token of the user, valid for at least five more minutes. An access token that
     /// is close to expiry is refreshed first. Returns null when the user has no token, when the token cannot be
-    /// read, when <see cref="GitHubSignInOptions.TokenMaxAge"/> has passed since the sign-in (the tokens are then
+    /// read, when <see cref="GitHubSignInOptions.TokenMaxAge"/> has passed since the sign-in, when the linked GitHub
+    /// user is no longer in <see cref="GitHubSignInOptions.AllowedUserIds"/> (in both cases the tokens are then
     /// removed), or when GitHub refuses the refresh. A failure on the GitHub side never throws. Only a cancelled
     /// <paramref name="cancellationToken"/> does.
     /// </summary>
@@ -37,6 +38,15 @@ public interface IGitHubUserTokens
 internal sealed class GitHubSignedOutHandler(IGitHubUserTokens tokens) : ISignedOutHandler
 {
     public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken) => tokens.RemoveTokensAsync(userId, cancellationToken);
+}
+
+// Why the stored tokens were removed, for the log.
+internal enum TokenRemovalReason
+{
+    MaxAge,
+    Rejected,
+    SignOut,
+    NotAllowed,
 }
 
 internal sealed partial class GitHubUserTokens<TUser>(
@@ -66,9 +76,14 @@ internal sealed partial class GitHubUserTokens<TUser>(
             var user = await users.FindByIdAsync(userId);
             if (user is null)
                 return null;
+            if (!await IsAllowedAsync(user))
+            {
+                await RemoveAllAsync(users, user, TokenRemovalReason.NotAllowed);
+                return null;
+            }
             if (await IsPastMaxAgeAsync(user))
             {
-                await RemoveAllAsync(users, user);
+                await RemoveAllAsync(users, user, TokenRemovalReason.MaxAge);
                 return null;
             }
             return await GetOrRefreshAsync(user, cancellationToken);
@@ -87,12 +102,21 @@ internal sealed partial class GitHubUserTokens<TUser>(
         try
         {
             if (await users.FindByIdAsync(userId) is { } user)
-                await RemoveAllAsync(users, user);
+                await RemoveAllAsync(users, user, TokenRemovalReason.SignOut);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    // A GitHub user taken off the allowlist loses the stored access, like at sign-in.
+    private async Task<bool> IsAllowedAsync(TUser user)
+    {
+        var login = (await users.GetLoginsAsync(user)).FirstOrDefault(l => l.LoginProvider == GitHubSignIn.LoginProvider);
+        return login is not null
+            && long.TryParse(login.ProviderKey, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            && options.Value.AllowedUserIds.Contains(id);
     }
 
     // With a cap, a missing sign-in time counts as passed.
@@ -136,7 +160,7 @@ internal sealed partial class GitHubUserTokens<TUser>(
     // again in a new scope, which does not share cached rows with this one.
     private async Task<string?> HandleRejectionAsync(string userId, string usedRefreshToken)
     {
-        using var scope = scopes.CreateScope();
+        await using var scope = scopes.CreateAsyncScope();
         var fresh = scope.ServiceProvider.GetRequiredService<UserManager<TUser>>();
         var user = await fresh.FindByIdAsync(userId);
         if (user is null)
@@ -147,21 +171,34 @@ internal sealed partial class GitHubUserTokens<TUser>(
             var access = await ReadAsync(fresh, user, GitHubSignIn.AccessTokenName);
             return access is not null && await IsFreshAsync(fresh, user, time.GetUtcNow()) ? access : null;
         }
-        await RemoveAllAsync(fresh, user);
+        await RemoveAllAsync(fresh, user, TokenRemovalReason.Rejected);
         return null;
     }
 
-    // A token without a stored expiry does not expire.
+    // A token without a stored expiry does not expire. A stored expiry that cannot be read counts as expired.
     private static async Task<bool> IsFreshAsync(UserManager<TUser> manager, TUser user, DateTimeOffset now)
     {
-        var expires = ParseTime(await manager.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenExpiresAtName));
-        return expires is null || expires.Value - now >= MinimumLifetime;
+        var stored = await manager.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenExpiresAtName);
+        if (string.IsNullOrEmpty(stored))
+            return true;
+        var expires = ParseTime(stored);
+        return expires is not null && expires.Value - now >= MinimumLifetime;
     }
 
-    private static async Task RemoveAllAsync(UserManager<TUser> manager, TUser user)
+    private async Task RemoveAllAsync(UserManager<TUser> manager, TUser user, TokenRemovalReason reason)
     {
+        var removed = true;
         foreach (var name in GitHubSignIn.AllTokenNames)
-            await manager.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
+        {
+            var result = await manager.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
+            if (!result.Succeeded)
+            {
+                removed = false;
+                Log.RemoveFailed(logger, name, user.Id, string.Join(", ", result.Errors.Select(e => e.Code)));
+            }
+        }
+        if (removed)
+            Log.Removed(logger, user.Id, reason);
     }
 
     private async Task<string?> ReadAsync(UserManager<TUser> manager, TUser user, string name)
@@ -214,5 +251,11 @@ internal sealed partial class GitHubUserTokens<TUser>(
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The refreshed GitHub tokens could not be stored.")]
         public static partial void StoreFailed(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Removed the GitHub tokens of user {UserId}. Reason: {Reason}.")]
+        public static partial void Removed(ILogger logger, string userId, TokenRemovalReason reason);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The GitHub token {Name} of user {UserId} could not be removed: {Errors}.")]
+        public static partial void RemoveFailed(ILogger logger, string name, string userId, string errors);
     }
 }

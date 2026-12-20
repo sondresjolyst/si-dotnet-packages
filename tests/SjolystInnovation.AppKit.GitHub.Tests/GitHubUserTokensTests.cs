@@ -68,7 +68,7 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
     }
 
     private async Task StartAsync(DateTimeOffset accessExpires, DateTimeOffset? refreshExpires = null,
-        TimeSpan? maxAge = null, DateTimeOffset? signedIn = null, bool noSignedIn = false)
+        TimeSpan? maxAge = null, DateTimeOffset? signedIn = null, bool noSignedIn = false, long allowed = 42)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -76,6 +76,7 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
             ["GitHub:ClientSecret"] = "client-secret",
             ["GitHub:ApiUrl"] = "https://api.github.test",
             ["GitHub:WebUrl"] = "https://github.test",
+            ["GitHub:AllowedUserIds:0"] = allowed.ToString(CultureInfo.InvariantCulture),
         };
         if (maxAge is { } cap)
             settings["GitHub:TokenMaxAge"] = cap.ToString("c", CultureInfo.InvariantCulture);
@@ -94,6 +95,7 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
         var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
         var user = new GitHubTestUser { UserName = "octo@example.com", Email = "octo@example.com" };
         Assert.True((await users.CreateAsync(user)).Succeeded);
+        Assert.True((await users.AddLoginAsync(user, new UserLoginInfo("GitHub", "42", "GitHub"))).Succeeded);
         _userId = user.Id;
         var protector = Protector();
         await SetAsync(users, user, "access_token", protector.Protect("ghu_old"));
@@ -286,6 +288,48 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
     {
         foreach (var name in new[] { "access_token", "refresh_token", "access_token_expires_at", "refresh_token_expires_at", "signed_in_at" })
             Assert.Null(await StoredAsync(name));
+    }
+
+    [Fact]
+    public async Task Tokens_of_a_github_user_no_longer_allowed_are_removed()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100), allowed: 7);
+
+        Assert.Null(await GetAsync());
+
+        Assert.Equal(0, _github.Calls);
+        await AssertNoTokensAsync();
+    }
+
+    [Fact]
+    public async Task Unreadable_access_token_expiry_counts_as_expired()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100));
+        using (var scope = _services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
+            await SetAsync(users, (await users.FindByIdAsync(_userId))!, "access_token_expires_at", "not a time");
+        }
+
+        Assert.Equal("ghu_new", await GetAsync());
+        Assert.Equal(1, _github.Calls);
+    }
+
+    [Fact]
+    public async Task Cancelled_caller_during_a_refresh_throws()
+    {
+        await StartAsync(Now.AddMinutes(2), Now.AddDays(100));
+        using var cancel = new CancellationTokenSource();
+        _github.DuringRequest = () =>
+        {
+            cancel.Cancel();
+            return Task.CompletedTask;
+        };
+
+        using var scope = _services.CreateScope();
+        var tokens = scope.ServiceProvider.GetRequiredService<IGitHubUserTokens>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tokens.GetAccessTokenAsync(_userId, cancel.Token));
+        Assert.Equal("ghr_old", Protector().Unprotect((await StoredAsync("refresh_token"))!));
     }
 
     [Fact]
