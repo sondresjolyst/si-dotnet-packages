@@ -215,7 +215,7 @@ All endpoints are anonymous `POST` requests under the prefix, which defaults to 
 | --- | --- | --- |
 | `login` | `email`, `password` | Answers `200 { token, refreshToken }`. A wrong password counts toward the lockout. An app that opted in to sign-up adds `emailVerified` and `pendingConsents`. |
 | `refresh-token` | `token`, `refreshToken` | Answers `200 { token, refreshToken }`. A used token ends every session. It adds the same two for an opted-in app. |
-| `logout` | `refreshToken` | Answers `204`, whether or not the token was live. |
+| `logout` | `refreshToken` | Answers `204`, whether or not the token was live. For a live token it runs every `ISignedOutHandler`. |
 | `request-password-reset` | `email` | Answers `200`, whether or not the address has an account. Emails a code to one that does, unless the last code is newer than `ResetCodeCooldown` or has used up its attempts. |
 | `reset-password` | `email`, `code`, `newPassword` | Answers `200`, and every session ends. Answers `429` after 5 wrong codes. In an opted-in app a right code also confirms the email. |
 
@@ -225,6 +225,15 @@ code, so the app can show its own text, as the error codes section describes. If
 user, the endpoints treat the user like an unknown one.
 
 The endpoints log user IDs, never email addresses.
+
+Register an `ISignedOutHandler` to clean up when a user signs out, for example to remove tokens from an
+outside provider. `logout` runs every handler with the user ID, but only when the refresh token was live. A
+handler that throws is logged, and `logout` still answers `204`. A session that ends because its refresh
+token expires runs no handler.
+
+```csharp
+builder.Services.AddScoped<ISignedOutHandler, RemoveProviderTokens>();
+```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -241,13 +250,23 @@ The endpoints log user IDs, never email addresses.
 builder.Services.AddSingleton<IAppKitExternalSignIn<User>, MyProviderSignIn>();
 
 app.MapAppKitAuth<User, ApplicationDbContext>("/api/auth", o => o.IsActive = u => !u.IsDeleted)
-    .MapAppKitExternalSignIn<User, ApplicationDbContext>(o => o.IsActive = u => !u.IsDeleted);
+    .MapAppKitExternalSignIn<User, ApplicationDbContext>();
 ```
+
+Without options of its own, the endpoint uses the options given to `MapAppKitAuth`, so `IsActive` applies
+here too. Pass options to `MapAppKitExternalSignIn` only to use other ones.
 
 A provider implements `IAppKitExternalSignIn<TUser>` and registers it. The endpoint picks the one whose
 `Provider` matches the route, ignoring case. `SignInAsync` trades the code for the person, finds or
-creates their account, and returns `ExternalSignInResult<TUser>.Success(user)`. For a refusal it returns
-`ExternalSignInResult<TUser>.Failure(errorCode, status)`, and the endpoint answers that code and status.
+creates their account, and returns `ExternalSignInResult<TUser>.Success(user, complete)`. For a refusal it
+returns `ExternalSignInResult<TUser>.Failure(errorCode, status)`, and the endpoint answers that code and
+status. The status must be from 400 to 599.
+
+The endpoint then checks the user. It runs `complete` only for a user who passed, right before it issues
+tokens. Store what belongs to the sign-in there, such as the provider's tokens, so a refused user gets
+nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens.
+`complete` is optional. A provider keeps no state between the two steps, so it may be registered with any
+lifetime.
 
 | Code | When | Status |
 | --- | --- | --- |
@@ -256,10 +275,12 @@ creates their account, and returns `ExternalSignInResult<TUser>.Success(user)`. 
 | `notAllowed` | The provider knows the person but the app does not let them in. | `403` |
 | `emailUnavailable` | The provider gave no email address the app can use. | `400` |
 | `emailTaken` | The email already has an account the provider may not take over. | `409` |
-| `inactiveAccount` | `IsActive` refuses the user. | `403` |
+| `inactiveAccount` | `IsActive` refuses the user, or Identity does not let the user sign in, for example with an unconfirmed email when the app requires a confirmed one. | `403` |
+| `lockedOut` | The user is locked out after failed sign-ins. | `401` |
 
 A provider chooses its own codes and statuses, so the table lists what the shared codes mean. The
-`IsActive` option works as it does for `login`, and a user it refuses gets no tokens.
+`IsActive` option works as it does for `login`, and a user it refuses gets no tokens. The endpoint logs
+sign-ins and refusals by user ID, provider and code, never a token or a code from the request.
 
 ## Error codes
 
@@ -288,7 +309,7 @@ code for each message at the same place. The `limits` extension holds the number
 | Code | Endpoint | Status |
 | --- | --- | --- |
 | `invalidCredentials` | `login`. A wrong password, or an unknown or inactive user. | `401` |
-| `lockedOut` | `login`, after 5 failed sign-ins. | `401` |
+| `lockedOut` | `login`, after 5 failed sign-ins. `external/{provider}`, for a user who is locked out. | `401` |
 | `invalidToken` | `refresh-token`, when the access token cannot be read. | `400` |
 | `userNotFound` | `refresh-token`, when the user is gone or inactive. | `401` |
 | `invalidRefreshToken` | `refresh-token`, when the refresh token is unknown, used, or expired. | `401` |
@@ -313,7 +334,7 @@ code for each message at the same place. The `limits` extension holds the number
 | `externalSignInFailed` | `external/{provider}`, when the provider could not sign the person in. | `400` |
 | `notAllowed` | `external/{provider}`, when the app does not let the person in. | `403` |
 | `emailUnavailable` | `external/{provider}`, when the provider gave no usable email address. | `400` |
-| `inactiveAccount` | `external/{provider}`, when `IsActive` refuses the user. | `403` |
+| `inactiveAccount` | `external/{provider}`, when `IsActive` refuses the user or Identity does not let the user sign in. | `403` |
 | `emailNotVerified` | An endpoint with `RequireVerifiedEmail()`, for an unconfirmed email. | `403` |
 | `termsAcceptanceRequired` | An endpoint with `RequireCurrentTerms()`, for a user with a pending document. | `403` |
 
@@ -993,8 +1014,8 @@ and the locale of its consent rows and keeps the rows.
 
 ### Rate limits
 
-Add rules for the four routes to the `RateLimiting` section of the Hosting package. The caps above
-bound the emails, and these bound the requests.
+Add rules for the four routes, and for `external/{provider}` when the app maps it, to the `RateLimiting`
+section of the Hosting package. The caps above bound the emails, and these bound the requests.
 
 ```json
 "RateLimiting": {
@@ -1002,7 +1023,8 @@ bound the emails, and these bound the requests.
     { "Endpoint": "POST:/api/auth/register", "Period": "1m", "Limit": 5 },
     { "Endpoint": "POST:/api/auth/verify-email", "Period": "1m", "Limit": 10 },
     { "Endpoint": "POST:/api/auth/resend-verification", "Period": "1m", "Limit": 3 },
-    { "Endpoint": "POST:/api/auth/accept-terms", "Period": "1m", "Limit": 20 }
+    { "Endpoint": "POST:/api/auth/accept-terms", "Period": "1m", "Limit": 20 },
+    { "Endpoint": "POST:/api/auth/external/*", "Period": "1m", "Limit": 10 }
   ]
 }
 ```
