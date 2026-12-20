@@ -48,12 +48,15 @@ public sealed class RedirectUrisTests
     [InlineData("http://user@localhost:5/callback", "http://localhost/callback")]
     [InlineData("http://localhost:5@evil.com/callback", "http://localhost/callback")]
     [InlineData("http://user:pass@localhost/callback", "http://localhost/callback")]
-    // The port must be 1 to 65535 in digits.
+    // The port must be 1 to 65535 in digits, without a leading zero.
     [InlineData("http://localhost:/callback", "http://localhost/callback")]
     [InlineData("http://localhost:0/callback", "http://localhost/callback")]
     [InlineData("http://localhost:65536/callback", "http://localhost/callback")]
     [InlineData("http://localhost:+80/callback", "http://localhost/callback")]
     [InlineData("http://localhost:0x50/callback", "http://localhost/callback")]
+    [InlineData("http://localhost:08080/callback", "http://localhost/callback")]
+    [InlineData("http://localhost:00001/callback", "http://localhost/callback")]
+    [InlineData("http://localhost/callback", "http://localhost:08080/callback")]
     // No fragment.
     [InlineData("http://localhost:5/callback#x", "http://localhost/callback#x")]
     public void Refuses(string requested, string allowed)

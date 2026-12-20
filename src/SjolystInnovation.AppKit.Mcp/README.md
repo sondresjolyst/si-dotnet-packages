@@ -164,7 +164,7 @@ A user adds the server with `claude mcp add --transport http <name> <url>`, wher
 
 #### Loopback redirects
 
-Claude Code listens for the callback on a random port, such as `http://localhost:53123/callback`. RFC 8252 section 7.3 says the server must accept any port for such a redirect. So a redirect URI matches an allowed or registered one that differs only in the port when both are loopback http URIs: the scheme is `http`, the host is `localhost`, `127.0.0.1` or `[::1]`, and the path and query are the same. Other addresses in 127.0.0.0/8 are not treated as loopback. Each host matches only itself, so `localhost` does not match `127.0.0.1`. Every https URI and every other http URI must match exactly, port included. The token request must repeat the redirect URI of the authorize request exactly, port included.
+Claude Code listens for the callback on a random port, such as `http://localhost:53123/callback`. RFC 8252 section 7.3 says the server must accept any port for such a redirect. So a redirect URI matches an allowed or registered one that differs only in the port when both are loopback http URIs: the scheme is `http`, the host is `localhost`, `127.0.0.1` or `[::1]`, and the path and query are the same. Other addresses in 127.0.0.0/8 are not treated as loopback. Each host matches only itself, so `localhost` does not match `127.0.0.1`. An allowlist entry with a port, such as `http://localhost:6274/callback`, also matches any port, as RFC 8252 asks. Every https URI and every other http URI must match exactly, port included. The token request must repeat the redirect URI of the authorize request exactly, port included.
 
 ### Certificates
 

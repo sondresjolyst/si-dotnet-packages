@@ -44,13 +44,20 @@ public sealed class ClaudeCodeFlowTests
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 
-    /// <summary>A host that allows Claude's web callback and Claude Code's two loopback callbacks.</summary>
-    private static Task<TestHost> StartAsync() =>
+    /// <summary>
+    /// A host that allows Claude's web callback, Claude Code's two loopback callbacks and
+    /// <paramref name="moreRedirects"/>.
+    /// </summary>
+    private static Task<TestHost> StartAsync(params string[] moreRedirects) =>
         ResourceHost.StartAsync(
             o =>
             {
                 o.AllowedRedirectUris.Add(LocalhostCallback);
                 o.AllowedRedirectUris.Add(LoopbackIpCallback);
+                foreach (var uri in moreRedirects)
+                {
+                    o.AllowedRedirectUris.Add(uri);
+                }
             },
             s =>
             {
@@ -169,6 +176,37 @@ public sealed class ClaudeCodeFlowTests
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
+    public async Task A_loopback_redirect_on_the_allowlist_but_not_in_the_document_is_refused()
+    {
+        // The match is against the client's registered redirects, not the global allowlist.
+        await using var host = await StartAsync("http://[::1]/callback");
+
+        var response = await host.Client.GetAsync(TestHost.AuthorizeUrl(Parameters(TestHost.Pkce().Challenge, "http://[::1]:5/callback")));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
+    public async Task A_stored_client_with_a_ported_loopback_redirect_refreshes_while_its_document_is_unavailable()
+    {
+        // The stub resolver stands in for the document, so the stored application keeps the ported URI.
+        const string Ported = "http://localhost:8080/callback";
+        await using var host = await ResourceHost.StartAsync(o => o.AllowedRedirectUris.Add(LocalhostCallback));
+        host.Clients.Allow(ClientId, "Claude Code", Ported);
+        await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
+        var (code, verifier, _, _) = await AuthorizeAsync(host, Redirect);
+        var redeemed = await ResourceHost.RedeemAsync(host, code, verifier, ClientId, Redirect);
+        Assert.Equal(HttpStatusCode.OK, redeemed.StatusCode);
+        var refresh = (await ResourceHost.JsonAsync(redeemed)).GetProperty("refresh_token").GetString()!;
+
+        host.Clients.MakeUnavailable(ClientId);
+        var refreshed = await ResourceHost.RefreshAsync(host, refresh, ClientId);
+
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
     }
 
     [Theory]

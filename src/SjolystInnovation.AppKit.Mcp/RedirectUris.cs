@@ -80,17 +80,18 @@ internal static class McpRedirectUris
         return false;
     }
 
-    /// <summary>A colon and 1 to 5 digits for a port from 1 to 65535.</summary>
+    /// <summary>A colon and 1 to 5 digits, without a leading zero, for a port from 1 to 65535.</summary>
     private static bool IsPort(ReadOnlySpan<char> value) =>
         value.Length is >= 2 and <= 6
         && value[0] == ':'
+        && value[1] != '0'
         && !value[1..].ContainsAnyExceptInRange('0', '9')
         && int.Parse(value[1..], System.Globalization.CultureInfo.InvariantCulture) is >= 1 and <= 65535;
 }
 
 /// <summary>
 /// Replaces OpenIddict's redirect_uri check at the authorization endpoint. It accepts what OpenIddict's own check
-/// accepts, and also a loopback http redirect_uri that matches a registered one except for the port, per
+/// accepts for a web application, an exact string match, and also a loopback http redirect_uri that matches a registered one except for the port, per
 /// <see cref="McpRedirectUris"/>. Every client is stored as a web application, so OpenIddict's own check compares
 /// strings only. The token endpoint keeps OpenIddict's check, which requires the redirect_uri of the authorization
 /// request exactly, port included.
@@ -111,33 +112,25 @@ internal sealed partial class McpValidateClientRedirectUri(IOpenIddictApplicatio
         ArgumentNullException.ThrowIfNull(context);
         var application = await applications.FindByClientIdAsync(context.ClientId!, context.CancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The client application could not be found.");
+        var registered = await applications.GetRedirectUrisAsync(application, context.CancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrEmpty(context.RedirectUri))
         {
             // As OpenIddict does: without a redirect_uri, the client must have exactly one.
-            var uris = await applications.GetRedirectUrisAsync(application, context.CancellationToken).ConfigureAwait(false);
-            if (uris.Length != 1)
+            if (registered.Length != 1)
             {
                 context.Reject(error: Errors.InvalidRequest, description: "The mandatory 'redirect_uri' parameter is missing.");
                 return;
             }
 
-            context.SetRedirectUri(uris[0]);
+            context.SetRedirectUri(registered[0]);
             return;
         }
 
-        if (await applications.ValidateRedirectUriAsync(application, context.RedirectUri, context.CancellationToken).ConfigureAwait(false))
+        // MatchesAny compares strings exactly first, as OpenIddict's own check does for a web application.
+        if (McpRedirectUris.MatchesAny(context.RedirectUri, registered))
         {
             return;
-        }
-
-        if (McpRedirectUris.TrySplitLoopback(context.RedirectUri, out _, out _))
-        {
-            var registered = await applications.GetRedirectUrisAsync(application, context.CancellationToken).ConfigureAwait(false);
-            if (McpRedirectUris.MatchesAny(context.RedirectUri, registered))
-            {
-                return;
-            }
         }
 
         LogRefused(context.Logger);
