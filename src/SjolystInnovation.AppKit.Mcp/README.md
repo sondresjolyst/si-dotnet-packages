@@ -198,7 +198,7 @@ builder.Services.AddAppKitMcpServer(o => o.ServerInstructions = "Tools for the s
     .WithTools<ContentTools>();
 ```
 
-The name Claude lists a connector under is the one given when it is added: the name in the custom connector dialog in claude.ai, or `<name>` in `claude mcp add` for Claude Code. When the user leaves it to Claude, the name may come from the server's host instead, such as "Tumogroup MCP" for a server on `api.prod.tumogroup.com`. The user can rename the connector in Claude's connector settings. `serverInfo.title` is the server's own display name for clients that show it, and Claude reads `instructions` as guidance for using the tools.
+The name Claude lists a connector under is the one given when it is added: the name in the custom connector dialog in claude.ai, or `<name>` in `claude mcp add` for Claude Code. When the user leaves it to Claude, the name may come from the server's host instead, such as "Example MCP" for a server on `api.prod.example.com`. The user can rename the connector in Claude's connector settings. `serverInfo.title` is the server's own display name for clients that show it, and Claude reads `instructions` as guidance for using the tools.
 
 A request to the endpoint needs an access token from this server:
 
