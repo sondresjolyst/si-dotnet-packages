@@ -1,0 +1,49 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using SjolystInnovation.AppKit.Auth;
+
+namespace SjolystInnovation.AppKit.GitHub;
+
+/// <summary>Registers the GitHub sign-in.</summary>
+public static class GitHubServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers GitHub as an <see cref="IAppKitExternalSignIn{TUser}"/> for the route <c>github</c>, with
+    /// <see cref="GitHubSignInOptions"/> bound from <paramref name="section"/> and its own <see cref="HttpClient"/>.
+    /// The app fails to start without a client ID and a client secret, or with an allowed user ID that is not positive.
+    /// <paramref name="newUser"/> makes the account of a person who signs in for the first time. The package then
+    /// sets its user name and email and confirms the email.
+    /// </summary>
+    public static IServiceCollection AddAppKitGitHubSignIn<TUser>(this IServiceCollection services, IConfigurationSection section,
+        Func<GitHubUser, TUser> newUser)
+        where TUser : IdentityUser
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(section);
+        ArgumentNullException.ThrowIfNull(newUser);
+        var path = section.Path;
+        services.AddOptions<GitHubSignInOptions>()
+            .Bind(section)
+            .Validate(o => !string.IsNullOrWhiteSpace(o.ClientId), $"{path}:ClientId is required.")
+            .Validate(o => !string.IsNullOrWhiteSpace(o.ClientSecret), $"{path}:ClientSecret is required.")
+            .Validate(o => o.AllowedUserIds.All(id => id > 0), $"{path}:AllowedUserIds must hold positive GitHub user IDs.")
+            .Validate(o => o.ApiUrl.IsAbsoluteUri, $"{path}:ApiUrl must be an absolute URL.")
+            .Validate(o => o.WebUrl.IsAbsoluteUri, $"{path}:WebUrl must be an absolute URL.")
+            .ValidateOnStart();
+        services.AddDataProtection();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddHttpClient<GitHubOAuthClient>();
+        services.AddScoped<IAppKitExternalSignIn<TUser>>(sp => new GitHubSignInProvider<TUser>(
+            sp.GetRequiredService<GitHubOAuthClient>(),
+            sp.GetRequiredService<UserManager<TUser>>(),
+            sp.GetRequiredService<IDataProtectionProvider>(),
+            sp.GetRequiredService<IOptions<GitHubSignInOptions>>(),
+            newUser,
+            sp.GetRequiredService<TimeProvider>()));
+        return services;
+    }
+}

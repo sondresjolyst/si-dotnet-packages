@@ -56,6 +56,9 @@ jobs:
       - name: Test Email
         run: dotnet run --project tests/SjolystInnovation.AppKit.Email.Tests --configuration Release --no-build
 
+      - name: Test GitHub
+        run: dotnet run --project tests/SjolystInnovation.AppKit.GitHub.Tests --configuration Release --no-build
+
       - name: Test Hosting
         run: dotnet run --project tests/SjolystInnovation.AppKit.Hosting.Tests --configuration Release --no-build
 
