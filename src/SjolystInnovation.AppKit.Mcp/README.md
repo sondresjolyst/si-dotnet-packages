@@ -1,0 +1,213 @@
+# SjolystInnovation.AppKit.Mcp
+
+This package adds an OAuth 2.1 authorization server and an MCP endpoint to an ASP.NET Core Identity app. AI clients such as Claude sign in as an admin user and work with the app's content through MCP tools.
+
+```sh
+dotnet add package SjolystInnovation.AppKit.Mcp
+```
+
+The package targets .NET 11 (`net11.0`), so your app must target .NET 11 or later.
+
+The package depends on `SjolystInnovation.AppKit.Auth`.
+
+## Setup
+
+The package needs ASP.NET Core Identity for your user type, and its tables in your DbContext.
+
+```csharp
+// In OnModelCreating
+builder.UseAppKitMcp();
+```
+
+Add a migration for the four OpenIddict tables. Then register and map:
+
+```csharp
+builder.Services.AddAppKitIdentity<AppUser, AppDbContext>();
+builder.Services.AddAppKitMcp<AppUser, AppDbContext>(
+    builder.Configuration.GetSection("Mcp"),
+    isActive: user => !user.IsDeleted);
+builder.Services.AddAppKitMcpServer().WithTools<ContentTools>();
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
+app.MapAppKitMcp();
+app.MapAppKitMcpConnections();
+```
+
+`isActive` is optional and means the same as in `AddAppKitJwtBearer`: it returns false for a user who may no longer use the app.
+
+`AddAppKitMcp` leaves the default authentication schemes as they are, so the app's own JWT bearer stays the default. Every MCP route and policy names its own scheme.
+
+Behind a proxy that ends TLS, call `UseForwardedHeaders` before `UseAuthentication`, with the proxy trusted. Without it the app sees http and the wrong host, so the protected resource metadata answers 404, and outside development OpenIddict refuses the OAuth requests because they do not look like https.
+
+Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The account deletion then removes the MCP connections in its own transaction. With two contexts, the removal is not part of that transaction.
+
+## Options
+
+`AppKitMcpOptions` holds the settings. The client and redirect allowlists start empty, so no client can sign in until your app adds one.
+
+| Option | Meaning |
+| --- | --- |
+| `Issuer` | The public base URL of the authorization server. |
+| `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
+| `RequiredRole` | The role a user needs to sign in through the server. |
+| `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
+| `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. |
+| `AccessTokenLifetime` | Defaults to one hour. |
+| `RefreshTokenLifetime` | Defaults to 30 days. |
+| `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |
+| `SigningCertificate`, `EncryptionCertificate` | Base64 PFX certificates. Both are required outside development. |
+| `SiteName` | The site name on the sign-in and consent pages. Defaults to the issuer's host. |
+| `LoginPath`, `ConsentPath` | Paths of the sign-in and consent pages. `ConsentPath` must be under `/oauth/`. |
+| `TextOverrides` | Replaces the text on those pages. See below. |
+
+`AppKitMcpOptions.Validate` returns a list of problems, or an empty list when the options are valid.
+
+## Sign-in and consent
+
+`MapAppKitMcpOAuth` maps the authorize endpoint and two server-rendered pages:
+
+- `LoginPath` (default `/oauth/login`): the user signs in with email and password. Identity's lockout rules apply. Only a user with `RequiredRole` may go on.
+- `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels.
+
+A lockout after wrong passwords blocks only the password sign-in on the login page. It does not end connections the user has already approved, so no one can cut a connection by locking the account from outside. The consent page, the token endpoint and the MCP endpoint refuse a locked out user only when the lockout ends at `DateTimeOffset.MaxValue`, which AppKit's account deletion sets. An app that deactivates users with a lockout must use that value too.
+
+Between the two, the cookie scheme `AppKitMcp.Flow` holds the user id and security stamp for 15 minutes. It is sent only to paths under `/oauth`. Both forms have antiforgery tokens. Call `MapAppKitMcpOAuth` after `UseAuthentication()`.
+
+`MapAppKitMcpOAuth` returns the group that holds the authorize endpoint and both pages. The group allows anonymous users, so a fallback authorization policy does not block them. Add conventions to it, such as rate limiting:
+
+```csharp
+app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
+```
+
+OpenIddict answers `/oauth/token` and the metadata endpoints inside `UseAuthentication()`, before endpoint routing runs them. A convention on the group does not reach them. `RequireRateLimiting` on the group covers the sign-in page, the consent page and the authorize endpoint, and only when `UseRateLimiter()` runs before `UseAuthentication()`. To limit `/oauth/token`, add a rate limiter rule that matches on the request path.
+
+A request must ask for `content:read`, because the MCP endpoint needs it. A request without it is refused with `invalid_scope`, even when it asks for `content:write`.
+
+### Two-step sign-in
+
+The pages have no second step. An account with two-step sign-in turned on (`UserManager.GetTwoFactorEnabledAsync`) cannot connect a client. After a correct password it sees a page that says so, and it gets no flow cookie. Use an admin account without two-step sign-in to connect.
+
+The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise.
+
+### Text overrides
+
+A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` rounded up to whole minutes, at least 1, `{client}` is the client's name and `{host}` is the host the user returns to.
+
+| Key | Norwegian default |
+| --- | --- |
+| `LoginTitle` | Logg inn på {site} |
+| `LoginIntro` | Bruk admin-kontoen din. |
+| `LoginEmail` | E-post |
+| `LoginPassword` | Passord |
+| `LoginButton` | Logg inn |
+| `LoginError` | E-posten eller passordet er feil. Prøv igjen. |
+| `LoginLocked` | Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter. |
+| `LoginLockedOneMinute` | Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt. |
+| `NotAllowedTitle` | Ingen tilgang |
+| `NotAllowed` | Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto. |
+| `TwoFactorNotSupported` | Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}. |
+| `ConsentTitle` | {client} vil koble seg til {site} |
+| `ConsentBody` | {client} kan lese innholdet, lage utkast og endre dem. Den kan ikke publisere eller slette noe. Det gjør du selv i admin. |
+| `ConsentBodyReadOnly` | {client} kan lese innholdet. Den kan ikke endre, publisere eller slette noe. |
+| `ConsentRedirect` | Etterpå kommer du tilbake til {host}. |
+| `ConsentAllow` | Gi tilgang |
+| `ConsentCancel` | Avbryt |
+| `BadRequestTitle` | Lenken virker ikke |
+| `BadRequest` | Gå tilbake til appen, og koble til på nytt. |
+
+`ConsentBodyReadOnly` is shown when the client asks only for `content:read`. `LoginLockedOneMinute` replaces `LoginLocked` when the lockout is one minute.
+
+## Configuration
+
+The options bind from the section passed to `AddAppKitMcp`, usually `Mcp`. As environment variables, use a double underscore, such as `Mcp__Issuer`.
+
+| Key | Example |
+| --- | --- |
+| `Mcp:Issuer` | `https://api.example.com` |
+| `Mcp:ResourceUrl` | `https://api.example.com/mcp` |
+| `Mcp:RequiredRole` | `Admin` |
+| `Mcp:AllowedClientHosts:0` | `claude.ai` |
+| `Mcp:AllowedRedirectUris:0` | `https://claude.ai/api/mcp/auth_callback` |
+| `Mcp:SigningCertificate` | A base64 PFX, see below. |
+| `Mcp:EncryptionCertificate` | A base64 PFX, see below. |
+| `Mcp:SiteName` | `Example` |
+
+`ResourceUrl` must be written exactly as users enter it in their AI client, in canonical form (lower-case host, a path). The issuer is published with a trailing slash, such as `https://api.example.com/`.
+
+### Allowed clients
+
+The allowlists ship empty. To let Claude connect, add:
+
+| Key | Value |
+| --- | --- |
+| `AllowedClientHosts` | `claude.ai` |
+| `AllowedRedirectUris` | `https://claude.ai/api/mcp/auth_callback` |
+
+ChatGPT is not enabled by default. Its values, for an app that wants it:
+
+| Key | Value |
+| --- | --- |
+| `AllowedClientHosts` | `chatgpt.com` |
+| `AllowedRedirectUris` | `https://chatgpt.com/connector_platform_oauth_redirect` |
+
+### Certificates
+
+Outside development the server needs two RSA certificates, one to sign tokens and one to encrypt codes and refresh tokens. Each is a PFX with no password, stored base64-encoded. Make each one like this, once with `signing` and once with `encryption`:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=mcp-signing" -keyout signing.key -out signing.crt
+openssl pkcs12 -export -inkey signing.key -in signing.crt -out signing.pfx -passout pass:
+base64 -w0 signing.pfx
+```
+
+Put the output in `Mcp:SigningCertificate` or `Mcp:EncryptionCertificate` as a secret, and delete the key files. Changing the signing certificate ends every access token, and changing the encryption certificate ends every refresh token. Development uses keys made at start-up.
+
+## MCP endpoint
+
+`AddAppKitMcpServer` registers the MCP server with the stateless Streamable HTTP transport and the authorization filters. Add your tools to the builder it returns. `MapAppKitMcp(path = "/mcp")` maps the endpoint. The path must be the path of `ResourceUrl`.
+
+A request to the endpoint needs an access token from this server:
+
+- The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
+- The token and its connection must not be revoked. This is checked in the database on every request, so a revoke takes effect at once.
+- The token must have `content:read`, or the answer is 403.
+- The user must still exist, not be locked out for good, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
+
+Without a valid token the answer is 401 with `WWW-Authenticate: Bearer resource_metadata="<resource origin>/.well-known/oauth-protected-resource<resource path>"`. That document (RFC 9728) has `resource` equal to `ResourceUrl` and one `authorization_servers` entry equal to the issuer.
+
+The policies in `AppKitMcpPolicies` are for tools:
+
+| Policy | Needs |
+| --- | --- |
+| `AppKitMcpPolicies.Endpoint` (`AppKitMcp`) | `content:read`. The endpoint uses it. |
+| `AppKitMcpPolicies.Read` (`AppKitMcp.Read`) | `content:read` |
+| `AppKitMcpPolicies.Write` (`AppKitMcp.Write`) | `content:write` |
+
+```csharp
+[McpServerToolType]
+public sealed class ContentTools
+{
+    [McpServerTool, Authorize(Policy = AppKitMcpPolicies.Write)]
+    public static Task<string> CreateDraft(string title) => ...;
+}
+```
+
+A tool the token may not use is left out of the tool list and refused when called.
+
+## Connections API
+
+`MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account.
+
+- `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null.
+- `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
+
+Both use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.
+
+## Account deletion and cleanup
+
+`AddAppKitMcp` registers an `IAccountDataEraser<TUser>`. When AppKit's account deletion runs, it deletes the user's tokens and connections in the same transaction, so a deleted account's clients stop working at once.
+
+A hosted service prunes tokens and connections that are expired, revoked or no longer valid and older than 14 days. It runs when the app starts and once a day after that.

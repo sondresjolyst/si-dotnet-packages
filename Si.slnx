@@ -5,6 +5,7 @@
     <Project Path="src/SjolystInnovation.AppKit.Consent/SjolystInnovation.AppKit.Consent.csproj" />
     <Project Path="src/SjolystInnovation.AppKit.Email/SjolystInnovation.AppKit.Email.csproj" />
     <Project Path="src/SjolystInnovation.AppKit.Hosting/SjolystInnovation.AppKit.Hosting.csproj" />
+    <Project Path="src/SjolystInnovation.AppKit.Mcp/SjolystInnovation.AppKit.Mcp.csproj" />
     <Project Path="src/SjolystInnovation.AppKit.Pdf/SjolystInnovation.AppKit.Pdf.csproj" />
     <Project Path="src/SjolystInnovation.AppKit.SiteSettings/SjolystInnovation.AppKit.SiteSettings.csproj" />
     <Project Path="src/SjolystInnovation.AppKit.Storage/SjolystInnovation.AppKit.Storage.csproj" />
@@ -18,6 +19,7 @@
     <Project Path="tests/SjolystInnovation.AppKit.Consent.Tests/SjolystInnovation.AppKit.Consent.Tests.csproj" />
     <Project Path="tests/SjolystInnovation.AppKit.Email.Tests/SjolystInnovation.AppKit.Email.Tests.csproj" />
     <Project Path="tests/SjolystInnovation.AppKit.Hosting.Tests/SjolystInnovation.AppKit.Hosting.Tests.csproj" />
+    <Project Path="tests/SjolystInnovation.AppKit.Mcp.Tests/SjolystInnovation.AppKit.Mcp.Tests.csproj" />
     <Project Path="tests/SjolystInnovation.AppKit.Pdf.Tests/SjolystInnovation.AppKit.Pdf.Tests.csproj" />
     <Project Path="tests/SjolystInnovation.AppKit.SiteSettings.Tests/SjolystInnovation.AppKit.SiteSettings.Tests.csproj" />
     <Project Path="tests/SjolystInnovation.AppKit.Storage.Tests/SjolystInnovation.AppKit.Storage.Tests.csproj" />
