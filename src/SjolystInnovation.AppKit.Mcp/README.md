@@ -80,6 +80,8 @@ Between the two, the cookie scheme `AppKitMcp.Flow` holds the user id and securi
 app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
 ```
 
+OpenIddict answers `/oauth/token` and the metadata endpoints inside `UseAuthentication()`, before endpoint routing runs them. A convention on the group does not reach them. `RequireRateLimiting` on the group covers the sign-in page, the consent page and the authorize endpoint, and only when `UseRateLimiter()` runs before `UseAuthentication()`. To limit `/oauth/token`, add a rate limiter rule that matches on the request path.
+
 A request must ask for `content:read` or `content:write`. A request for neither is refused with `invalid_scope`.
 
 ### Two-step sign-in

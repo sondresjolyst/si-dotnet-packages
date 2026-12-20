@@ -25,15 +25,15 @@ build and tests on every pull request.
 
 ## Good to know
 
-- Some tests in Auth, SiteSettings and Vipps need a PostgreSQL server. Set `APPKIT_TEST_POSTGRES` to a
+- Some tests in Auth, Mcp, SiteSettings and Vipps need a PostgreSQL server. Set `APPKIT_TEST_POSTGRES` to a
   connection string for it, such as `Host=localhost;Username=postgres;Password=postgres`. Without it
   they are skipped.
 - The packages target .NET 11. Warnings are errors, at the `latest-recommended` analysis level.
 - Apart from other packages in this repository, a package depends only on Microsoft packages, such as
   `Microsoft.Extensions.*`, Entity Framework Core, `System.IdentityModel.Tokens.Jwt`, and SkiaSharp.
-  For example, Auth depends on Email. The one exception is Pdf, which drives Chromium through
-  PuppeteerSharp. Dependencies stay at their current version. Dependabot raises
-  them, and a release follows.
+  For example, Auth depends on Email. One exception is Pdf, which drives Chromium through
+  PuppeteerSharp. The other is Mcp, which depends on OpenIddict and the MCP SDK. Dependencies stay
+  at their current version. Dependabot raises them, and a release follows.
 - A package holds no app's types. An app maps its own models to the package's requests.
 - A new area is a new package named `SjolystInnovation.AppKit.<Area>`, in `src/` with its tests in
   `tests/`, and a namespace of the same name.
