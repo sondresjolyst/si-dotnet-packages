@@ -80,7 +80,8 @@ public static partial class AuthEndpointsExtensions
         var logger = endpoints.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Endpoints");
         var handlers = new AuthHandlers<TUser, TContext>(options, logger);
 
-        var group = endpoints.MapGroup(prefix).AllowAnonymous();
+        // The external sign-in endpoint on this group reads the options from the metadata when it gets none of its own.
+        var group = endpoints.MapGroup(prefix).AllowAnonymous().WithMetadata(options);
         group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
         group.MapPost("refresh-token", (RefreshTokenRequest request, HttpContext http) => handlers.RefreshAsync(request, http));
         group.MapPost("logout", (LogoutRequest request, HttpContext http) => handlers.LogoutAsync(request, http));
@@ -161,7 +162,7 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
             if (result.IsLockedOut)
             {
                 AuthEndpointsExtensions.Log.LockedOut(logger, user.Id);
-                return Error(AuthErrorCodes.LockedOut, "Too many failed attempts. This login is temporarily locked, try again later.", StatusCodes.Status401Unauthorized);
+                return Error(AuthErrorCodes.LockedOut, AuthResults.LockedOutMessage, StatusCodes.Status401Unauthorized);
             }
             AuthEndpointsExtensions.Log.SignInFailed(logger, user.Id);
             return Error(AuthErrorCodes.InvalidCredentials, InvalidCredentials, StatusCodes.Status401Unauthorized);
@@ -170,15 +171,7 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
         var token = jwt.Build(user, await users.GetRolesAsync(user));
         var refreshToken = await refreshTokens.IssueAsync(user.Id, http.RequestAborted);
         await db.SaveChangesAsync(http.RequestAborted);
-        return await TokensAsync(http, user, token, refreshToken);
-    }
-
-    // An app that opted in to sign-up also tells the client whether the email is confirmed and which documents to accept again.
-    private static async Task<IResult> TokensAsync(HttpContext http, TUser user, string token, string refreshToken)
-    {
-        if (http.RequestServices.GetService<IPendingConsentReader>() is not { } reader)
-            return TypedResults.Ok(new TokenResponse(token, refreshToken));
-        return TypedResults.Ok(new SignUpTokenResponse(token, refreshToken, user.EmailConfirmed, await reader.GetPendingAsync(user.Id, http.RequestAborted)));
+        return await AuthResults.TokensAsync(http, user, token, refreshToken);
     }
 
     public async Task<IResult> RefreshAsync(RefreshTokenRequest request, HttpContext http)
@@ -202,7 +195,7 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
             return Error(AuthErrorCodes.InvalidRefreshToken, "Invalid or expired refresh token", StatusCodes.Status401Unauthorized);
         }
 
-        return await TokensAsync(http, user, jwt.Build(user, await users.GetRolesAsync(user)), rotation.RefreshToken!);
+        return await AuthResults.TokensAsync(http, user, jwt.Build(user, await users.GetRolesAsync(user)), rotation.RefreshToken!);
     }
 
     public async Task<IResult> LogoutAsync(LogoutRequest request, HttpContext http)

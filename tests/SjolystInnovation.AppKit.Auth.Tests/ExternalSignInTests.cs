@@ -26,11 +26,29 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         public Func<ExternalSignInRequest, ExternalSignInResult<IdentityTestUser>> Answer { get; set; } =
             _ => ExternalSignInResult<IdentityTestUser>.Failure("externalSignInFailed", 400);
 
+        public IdentityTestUser? Completed { get; private set; }
+
+        public bool CompleteFails { get; set; }
+
         public Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
         {
             Received = request;
             return Task.FromResult(Answer(request));
         }
+
+        public Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
+        {
+            if (CompleteFails)
+                throw new InvalidOperationException("The provider could not store its tokens.");
+            Completed = user;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakePendingConsents : IPendingConsentReader
+    {
+        public Task<IReadOnlyList<PendingConsent>> GetPendingAsync(string userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<PendingConsent>>([new PendingConsent("terms", "2")]);
     }
 
     private sealed class NoEmails : IAuthEmails<IdentityTestUser>
@@ -59,7 +77,8 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         await _connection.DisposeAsync();
     }
 
-    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, Action<IdentityOptions>? identity = null)
+    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, Action<IdentityOptions>? identity = null,
+        Action<AppKitAuthEndpointOptions<IdentityTestUser>>? authConfigure = null, Action<IServiceCollection>? services = null)
     {
         _host = new HostBuilder()
             .ConfigureWebHost(web => web
@@ -78,12 +97,13 @@ public sealed class ExternalSignInTests : IAsyncDisposable
                     s.AddSingleton<IAppKitExternalSignIn<IdentityTestUser>>(_provider);
                     if (identity is not null)
                         s.Configure(identity);
+                    services?.Invoke(s);
                     s.AddRouting();
                 })
                 .Configure(app =>
                 {
                     app.UseRouting();
-                    app.UseEndpoints(e => e.MapAppKitAuth<IdentityTestUser, IdentityTestDbContext>()
+                    app.UseEndpoints(e => e.MapAppKitAuth<IdentityTestUser, IdentityTestDbContext>(configure: authConfigure)
                         .MapAppKitExternalSignIn<IdentityTestUser, IdentityTestDbContext>(configure));
                 }))
             .Build();
@@ -129,7 +149,70 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.False(string.IsNullOrEmpty(body.GetProperty("refreshToken").GetString()));
         Assert.Equal(new ExternalSignInRequest("abc", "verifier", "https://app.example/callback"), _provider.Received);
         Assert.Equal(1, RefreshTokenCount());
+        Assert.Equal("u1", _provider.Completed?.Id);
     }
+
+    [Fact]
+    public async Task Route_matches_the_provider_ignoring_case()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("GitHub", ValidBody);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task External_sign_in_adds_the_sign_up_state_when_the_app_opted_in()
+    {
+        await StartAsync(services: s => s.AddScoped<IPendingConsentReader, FakePendingConsents>());
+        var user = await UserAsync(confirmed: true);
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await JsonAsync(response);
+        Assert.True(body.GetProperty("emailVerified").GetBoolean());
+        var pending = Assert.Single(body.GetProperty("pendingConsents").EnumerateArray().ToArray());
+        Assert.Equal("terms", pending.GetProperty("document").GetString());
+        Assert.Equal("2", pending.GetProperty("version").GetString());
+    }
+
+    [Fact]
+    public async Task IsActive_from_MapAppKitAuth_applies_when_external_sign_in_has_no_options()
+    {
+        await StartAsync(authConfigure: o => o.IsActive = _ => false);
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Null(_provider.Completed);
+    }
+
+    [Fact]
+    public async Task Failed_completion_answers_400_and_issues_no_tokens()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+        _provider.CompleteFails = true;
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public void Failure_needs_an_error_status() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => ExternalSignInResult<IdentityTestUser>.Failure("notAllowed", 200));
 
     [Fact]
     public async Task Unknown_provider_gives_404_unknownProvider()
@@ -195,6 +278,7 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("lockedOut", (await JsonAsync(response)).GetProperty("code").GetString());
         Assert.Equal(0, RefreshTokenCount());
+        Assert.Null(_provider.Completed);
     }
 
     [Fact]
@@ -209,5 +293,6 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
         Assert.Equal(0, RefreshTokenCount());
+        Assert.Null(_provider.Completed);
     }
 }

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace SjolystInnovation.AppKit.Auth;
 
@@ -191,6 +192,17 @@ internal sealed record AuthError(string Message, string Code,
 
 internal static class AuthResults
 {
+    public const string LockedOutMessage = "Too many failed attempts. This login is temporarily locked, try again later.";
+
+    // An app that opted in to sign-up also tells the client whether the email is confirmed and which documents to accept again.
+    public static async Task<IResult> TokensAsync<TUser>(HttpContext http, TUser user, string token, string refreshToken)
+        where TUser : IdentityUser
+    {
+        if (http.RequestServices.GetService<IPendingConsentReader>() is not { } reader)
+            return TypedResults.Ok(new TokenResponse(token, refreshToken));
+        return TypedResults.Ok(new SignUpTokenResponse(token, refreshToken, user.EmailConfirmed, await reader.GetPendingAsync(user.Id, http.RequestAborted)));
+    }
+
     public static JsonHttpResult<AuthError> Error(string code, string message, int status, string? document = null) =>
         TypedResults.Json(new AuthError(message, code, document), statusCode: status);
 
