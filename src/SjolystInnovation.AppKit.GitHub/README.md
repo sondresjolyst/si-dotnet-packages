@@ -64,9 +64,9 @@ names the setting by its full path.
 
 1. The package trades the code for tokens. GitHub can answer 200 with an error in the body. That is a failure.
 2. It reads the GitHub user and checks the ID against `AllowedUserIds`.
-3. A user already linked to that GitHub ID signs in. Otherwise the package takes the public email, or the
-   primary verified email from GitHub, and creates the account with that address as the user name. The email
-   is marked confirmed. `newUser` makes the user object, and the package sets the user name and email.
+3. A user already linked to that GitHub ID signs in. Otherwise the package reads the primary verified email
+   from GitHub and creates the account with that address as the user name. The public profile email is
+   ignored. The email is marked confirmed. `newUser` makes the user object, and the package sets the user name and email.
 4. The access token and the refresh token are stored encrypted, with their expiry times, on every sign-in.
 
 An existing account with the same email is never linked. The person gets `emailTaken` and must sign in the

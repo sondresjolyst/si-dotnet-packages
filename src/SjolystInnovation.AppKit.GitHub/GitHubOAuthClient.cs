@@ -9,8 +9,8 @@ namespace SjolystInnovation.AppKit.GitHub;
 /// <summary>The tokens GitHub gave for a code.</summary>
 internal sealed record GitHubTokens(string AccessToken, string? RefreshToken, int? ExpiresIn, int? RefreshTokenExpiresIn);
 
-/// <summary>The profile of the GitHub user. <c>Email</c> is the public one and may be null.</summary>
-internal sealed record GitHubProfile(long Id, string Login, string? Name, string? Email);
+/// <summary>The profile of the GitHub user.</summary>
+internal sealed record GitHubProfile(long Id, string Login, string? Name);
 
 internal sealed partial class GitHubOAuthClient
 {
@@ -70,7 +70,7 @@ internal sealed partial class GitHubOAuthClient
             || !json.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var userId)
             || Text(json, "login") is not { Length: > 0 } login)
             return null;
-        return new GitHubProfile(userId, login, Text(json, "name"), Text(json, "email"));
+        return new GitHubProfile(userId, login, Text(json, "name"));
     }
 
     /// <summary>The primary and verified address, or null when there is none.</summary>
@@ -111,7 +111,8 @@ internal sealed partial class GitHubOAuthClient
             using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
             return document.RootElement.Clone();
         }
-        catch (Exception e) when (e is HttpRequestException or JsonException)
+        catch (Exception e) when (e is HttpRequestException or JsonException
+            || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             Log.Failed(_logger, what, e.GetType().Name);
             return null;

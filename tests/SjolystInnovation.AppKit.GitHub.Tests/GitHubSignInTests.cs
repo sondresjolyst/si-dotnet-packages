@@ -46,7 +46,9 @@ public sealed class GitHubSignInTests : IAsyncDisposable
 
         public string UserBody { get; set; } = """{"id":42,"login":"octo","name":"Octo Cat","email":"octo@example.com"}""";
 
-        public string EmailsBody { get; set; } = "[]";
+        public string EmailsBody { get; set; } = """[{"email":"octo@example.com","primary":true,"verified":true}]""";
+
+        public bool TimeOut { get; set; }
 
         public string? ExchangeForm { get; private set; }
 
@@ -54,6 +56,8 @@ public sealed class GitHubSignInTests : IAsyncDisposable
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (TimeOut)
+                throw new TaskCanceledException("The request timed out.");
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Post && path == "/login/oauth/access_token")
             {
@@ -238,10 +242,10 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Hidden_email_falls_back_to_the_primary_verified_address()
+    public async Task Email_comes_from_the_primary_verified_address_not_the_profile()
     {
         await StartAsync(42);
-        _github.UserBody = """{"id":42,"login":"octo","name":null,"email":null}""";
+        _github.UserBody = """{"id":42,"login":"octo","name":null,"email":"profile@example.com"}""";
         _github.EmailsBody = """
             [{"email":"other@example.com","primary":false,"verified":true},
              {"email":"unverified@example.com","primary":false,"verified":false},
@@ -285,6 +289,19 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         Assert.Equal("emailTaken", await ErrorCodeAsync(response));
         Assert.Null(await WithScopeAsync(u => u.FindByLoginAsync("GitHub", "42")));
         Assert.Equal(1, await UserCountAsync());
+    }
+
+    [Fact]
+    public async Task GitHub_timeout_fails_without_a_server_error()
+    {
+        await StartAsync(42);
+        _github.TimeOut = true;
+
+        var response = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", await ErrorCodeAsync(response));
+        Assert.Equal(0, await UserCountAsync());
     }
 
     [Fact]

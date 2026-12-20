@@ -67,9 +67,8 @@ internal sealed class GitHubSignInProvider<TUser>(
         var user = await users.FindByLoginAsync(GitHubSignIn.LoginProvider, key);
         if (user is null)
         {
-            var email = profile.Email;
-            if (string.IsNullOrWhiteSpace(email))
-                email = await client.GetPrimaryVerifiedEmailAsync(tokens.AccessToken, cancellationToken);
+            // The public profile email is not used. Only the primary verified address sets a confirmed email.
+            var email = await client.GetPrimaryVerifiedEmailAsync(tokens.AccessToken, cancellationToken);
             if (string.IsNullOrWhiteSpace(email))
                 return Fail(AuthErrorCodes.EmailUnavailable, StatusCodes.Status400BadRequest);
             if (await users.FindByEmailAsync(email) is not null)
