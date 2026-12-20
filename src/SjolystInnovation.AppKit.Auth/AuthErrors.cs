@@ -165,6 +165,21 @@ public static class AuthErrorCodes
     /// keyed by <c>UserName</c>, for a user name under <c>MinUserNameLength</c>.
     /// </summary>
     public const string TooShort = "tooShort";
+
+    /// <summary>The path names a provider the app has not registered for external sign-in. The answer is 404.</summary>
+    public const string UnknownProvider = "unknownProvider";
+
+    /// <summary>The provider could not sign the person in, for example because the code was wrong or expired. The answer is 400.</summary>
+    public const string ExternalSignInFailed = "externalSignInFailed";
+
+    /// <summary>The provider knows the person but the app does not let them in. The answer is 403.</summary>
+    public const string NotAllowed = "notAllowed";
+
+    /// <summary>The provider gave no email address the app can use for the account. The answer is 400.</summary>
+    public const string EmailUnavailable = "emailUnavailable";
+
+    /// <summary>The account is not active, so it cannot sign in. The answer is 403.</summary>
+    public const string InactiveAccount = "inactiveAccount";
 }
 
 /// <summary>

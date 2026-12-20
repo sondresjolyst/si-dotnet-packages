@@ -1,0 +1,183 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+
+namespace SjolystInnovation.AppKit.Auth.Tests;
+
+public sealed class ExternalSignInTests : IAsyncDisposable
+{
+    private sealed class FakeProvider : IAppKitExternalSignIn<IdentityTestUser>
+    {
+        public string Provider => "github";
+
+        public ExternalSignInRequest? Received { get; private set; }
+
+        public Func<ExternalSignInRequest, ExternalSignInResult<IdentityTestUser>> Answer { get; set; } =
+            _ => ExternalSignInResult<IdentityTestUser>.Failure("externalSignInFailed", 400);
+
+        public Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
+        {
+            Received = request;
+            return Task.FromResult(Answer(request));
+        }
+    }
+
+    private sealed class NoEmails : IAuthEmails<IdentityTestUser>
+    {
+        public Task SendPasswordResetAsync(IdentityTestUser user, string code, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task SendInviteAsync(IdentityTestUser user, string code, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private static readonly object ValidBody = new { code = "abc", codeVerifier = "verifier", redirectUri = "https://app.example/callback" };
+
+    private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly FakeProvider _provider = new();
+    private IHost? _host;
+    private HttpClient _client = default!;
+
+    public ExternalSignInTests() => _connection.Open();
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_host is not null)
+        {
+            await _host.StopAsync();
+            _host.Dispose();
+        }
+        await _connection.DisposeAsync();
+    }
+
+    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null)
+    {
+        _host = new HostBuilder()
+            .ConfigureWebHost(web => web
+                .UseTestServer()
+                .ConfigureAppConfiguration(c => c.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Jwt:Key"] = "endpoints-test-signing-key-0123456789abcdef",
+                    ["Jwt:Issuer"] = "appkit",
+                }))
+                .ConfigureServices((context, s) =>
+                {
+                    s.AddDbContext<IdentityTestDbContext>(o => o.UseSqlite(_connection));
+                    s.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
+                    s.AddAppKitAuth<IdentityTestDbContext>(context.Configuration.GetSection("Jwt"));
+                    s.AddSingleton<IAuthEmails<IdentityTestUser>>(new NoEmails());
+                    s.AddSingleton<IAppKitExternalSignIn<IdentityTestUser>>(_provider);
+                    s.AddRouting();
+                })
+                .Configure(app =>
+                {
+                    app.UseRouting();
+                    app.UseEndpoints(e => e.MapAppKitAuth<IdentityTestUser, IdentityTestDbContext>()
+                        .MapAppKitExternalSignIn<IdentityTestUser, IdentityTestDbContext>(configure));
+                }))
+            .Build();
+        using (var scope = _host.Services.CreateScope())
+            scope.ServiceProvider.GetRequiredService<IdentityTestDbContext>().Database.EnsureCreated();
+        await _host.StartAsync();
+        _client = _host.GetTestClient();
+    }
+
+    private async Task<IdentityTestUser> UserAsync(string id = "u1")
+    {
+        using var scope = _host!.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityTestUser>>();
+        var user = new IdentityTestUser { Id = id, UserName = id, Email = $"{id}@example.invalid" };
+        Assert.True((await users.CreateAsync(user)).Succeeded);
+        return user;
+    }
+
+    private int RefreshTokenCount()
+    {
+        using var scope = _host!.Services.CreateScope();
+        return scope.ServiceProvider.GetRequiredService<IdentityTestDbContext>().RefreshTokens.Count();
+    }
+
+    private Task<HttpResponseMessage> PostAsync(string provider, object body) =>
+        _client.PostAsJsonAsync($"/api/auth/external/{provider}", body);
+
+    private static async Task<JsonElement> JsonAsync(HttpResponseMessage response) =>
+        JsonElement.Parse(await response.Content.ReadAsStringAsync());
+
+    [Fact]
+    public async Task External_sign_in_gives_tokens_and_saves_a_refresh_token()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await JsonAsync(response);
+        Assert.Equal("u1", new JwtSecurityTokenHandler().ReadJwtToken(body.GetProperty("token").GetString()).Subject);
+        Assert.False(string.IsNullOrEmpty(body.GetProperty("refreshToken").GetString()));
+        Assert.Equal(new ExternalSignInRequest("abc", "verifier", "https://app.example/callback"), _provider.Received);
+        Assert.Equal(1, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task Unknown_provider_gives_404_unknownProvider()
+    {
+        await StartAsync();
+
+        var response = await PostAsync("gitlab", ValidBody);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("unknownProvider", (await JsonAsync(response)).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Provider_failure_passes_code_and_status_through()
+    {
+        await StartAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Failure("notAllowed", 403);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("notAllowed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task Inactive_user_is_refused()
+    {
+        await StartAsync(o => o.IsActive = _ => false);
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task Missing_code_or_redirect_uri_gives_field_errors()
+    {
+        await StartAsync();
+
+        var response = await PostAsync("github", new { });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var errors = (await JsonAsync(response)).GetProperty("errors");
+        Assert.True(errors.TryGetProperty("code", out _));
+        Assert.True(errors.TryGetProperty("redirectUri", out _));
+        Assert.Null(_provider.Received);
+    }
+}

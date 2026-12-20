@@ -230,6 +230,37 @@ The endpoints log user IDs, never email addresses.
 | --- | --- | --- |
 | `IsActive` | Every user is active | A check for whether a user may sign in, refresh tokens, and reset their password. |
 
+## External sign-in
+
+`MapAppKitExternalSignIn<TUser, TContext>` adds `POST external/{provider}` to the group that
+`MapAppKitAuth` returns. It signs a person in with an outside provider such as GitHub and answers
+`200 { token, refreshToken }`, the same as `login`. The body is `code`, `codeVerifier`, and `redirectUri`.
+`codeVerifier` is optional. A missing `code` or `redirectUri` answers a validation problem.
+
+```csharp
+builder.Services.AddSingleton<IAppKitExternalSignIn<User>, MyProviderSignIn>();
+
+app.MapAppKitAuth<User, ApplicationDbContext>("/api/auth", o => o.IsActive = u => !u.IsDeleted)
+    .MapAppKitExternalSignIn<User, ApplicationDbContext>(o => o.IsActive = u => !u.IsDeleted);
+```
+
+A provider implements `IAppKitExternalSignIn<TUser>` and registers it. The endpoint picks the one whose
+`Provider` matches the route, ignoring case. `SignInAsync` trades the code for the person, finds or
+creates their account, and returns `ExternalSignInResult<TUser>.Success(user)`. For a refusal it returns
+`ExternalSignInResult<TUser>.Failure(errorCode, status)`, and the endpoint answers that code and status.
+
+| Code | When | Status |
+| --- | --- | --- |
+| `unknownProvider` | No registered provider matches the route. | `404` |
+| `externalSignInFailed` | The provider could not sign the person in, for example a wrong or expired code. | `400` |
+| `notAllowed` | The provider knows the person but the app does not let them in. | `403` |
+| `emailUnavailable` | The provider gave no email address the app can use. | `400` |
+| `emailTaken` | The email already has an account the provider may not take over. | `409` |
+| `inactiveAccount` | `IsActive` refuses the user. | `403` |
+
+A provider chooses its own codes and statuses, so the table lists what the shared codes mean. The
+`IsActive` option works as it does for `login`, and a user it refuses gets no tokens.
+
 ## Error codes
 
 Every error of the auth, account, and user admin endpoints carries a stable code from
@@ -278,6 +309,11 @@ code for each message at the same place. The `limits` extension holds the number
 | `tooManyRequests` | `resend-verification`, inside the cooldown or over the owner cap. `register`, over the network cap. | `429` |
 | `tryAgain` | `verify-email` and `reset-password`, when the result could not be saved. A retry may succeed. | `409` |
 | `signUpRefused` | `register`, when the app's `ISignUpGuard` says no. | `400` |
+| `unknownProvider` | `external/{provider}`, for a provider no one registered. | `404` |
+| `externalSignInFailed` | `external/{provider}`, when the provider could not sign the person in. | `400` |
+| `notAllowed` | `external/{provider}`, when the app does not let the person in. | `403` |
+| `emailUnavailable` | `external/{provider}`, when the provider gave no usable email address. | `400` |
+| `inactiveAccount` | `external/{provider}`, when `IsActive` refuses the user. | `403` |
 | `emailNotVerified` | An endpoint with `RequireVerifiedEmail()`, for an unconfirmed email. | `403` |
 | `termsAcceptanceRequired` | An endpoint with `RequireCurrentTerms()`, for a user with a pending document. | `403` |
 
