@@ -228,6 +228,27 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Locked_user_gets_no_new_github_tokens()
+    {
+        await StartAsync(42);
+        Assert.Equal(HttpStatusCode.OK, (await SignInAsync()).StatusCode);
+        await WithScopeAsync(async users =>
+        {
+            var user = (await users.FindByLoginAsync("GitHub", "42"))!;
+            Assert.True((await users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(1))).Succeeded);
+            return true;
+        });
+        _github.ExchangeBody = """{"access_token":"ghu_second","refresh_token":"ghr_second","expires_in":28800,"refresh_token_expires_in":15897600}""";
+
+        var response = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("lockedOut", await ErrorCodeAsync(response));
+        Assert.Equal("ghu_first", Unprotect((await TokenAsync("access_token"))!));
+        Assert.Equal("ghr_first", Unprotect((await TokenAsync("refresh_token"))!));
+    }
+
+    [Fact]
     public async Task Code_exchange_error_in_a_200_body_fails()
     {
         await StartAsync(42);
