@@ -72,6 +72,8 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 - `LoginPath` (default `/oauth/login`): the user signs in with email and password. Identity's lockout rules apply. Only a user with `RequiredRole` may go on.
 - `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels.
 
+A lockout after wrong passwords blocks only the password sign-in on the login page. It does not end connections the user has already approved, so no one can cut a connection by locking the account from outside. The consent page, the token endpoint and the MCP endpoint refuse a locked out user only when the lockout ends at `DateTimeOffset.MaxValue`, which AppKit's account deletion sets. An app that deactivates users with a lockout must use that value too.
+
 Between the two, the cookie scheme `AppKitMcp.Flow` holds the user id and security stamp for 15 minutes. It is sent only to paths under `/oauth`. Both forms have antiforgery tokens. Call `MapAppKitMcpOAuth` after `UseAuthentication()`.
 
 `MapAppKitMcpOAuth` returns the group that holds the authorize endpoint and both pages. The group allows anonymous users, so a fallback authorization policy does not block them. Add conventions to it, such as rate limiting:
@@ -172,7 +174,7 @@ A request to the endpoint needs an access token from this server:
 - The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
 - The token and its connection must not be revoked. This is checked in the database on every request, so a revoke takes effect at once.
 - The token must have `content:read`, or the answer is 403.
-- The user must still exist, not be locked out, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
+- The user must still exist, not be locked out for good, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
 
 Without a valid token the answer is 401 with `WWW-Authenticate: Bearer resource_metadata="<resource origin>/.well-known/oauth-protected-resource<resource path>"`. That document (RFC 9728) has `resource` equal to `ResourceUrl` and one `authorization_servers` entry equal to the issuer.
 

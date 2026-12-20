@@ -888,7 +888,7 @@ public sealed partial class LoginConsentTests
     }
 
     [Fact]
-    public async Task A_lockout_after_login_ends_the_flow()
+    public async Task A_permanent_lockout_after_login_ends_the_flow()
     {
         var (host, userId) = await StartWithAdminAsync();
         await using var _host = host;
@@ -896,9 +896,25 @@ public sealed partial class LoginConsentTests
         var url = NewAuthorizeUrl();
         await SubmitLoginAsync(browser, url);
 
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddDays(1)));
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
 
         Assert.Equal(LoginUrl(url), (await browser.GetAsync(url)).Headers.Location!.OriginalString);
+    }
+
+    [Fact]
+    public async Task A_temporarily_locked_account_is_refused_on_the_login_page()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var _host = host;
+        using var browser = host.CreateBrowser(Norwegian);
+        var url = NewAuthorizeUrl();
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
+        var response = await SubmitLoginAsync(browser, url);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("Kontoen er låst", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("Location"));
     }
 
     [Fact]

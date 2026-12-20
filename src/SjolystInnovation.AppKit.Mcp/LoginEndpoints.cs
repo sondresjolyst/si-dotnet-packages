@@ -438,8 +438,8 @@ internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
 }
 
 /// <summary>
-/// The user checks shared by the token endpoint and the login and consent pages: the user must exist, not be
-/// locked out, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the store keeps security
+/// The user checks shared by the token endpoint, the MCP endpoint and the login and consent pages: the user must
+/// exist, not be locked out for good, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the store keeps security
 /// stamps, still have the stamp the principal carries.
 /// </summary>
 internal sealed class McpUserVerifier<TUser>(
@@ -485,12 +485,18 @@ internal sealed class McpUserVerifier<TUser>(
         return (user, null);
     }
 
-    /// <summary>Null when the user is not locked out, is active and has the required role, or else the reason.</summary>
+    /// <summary>
+    /// Null when the user is not locked out for good, is active and has the required role, or else the reason.
+    /// Only a lockout that ends at <see cref="DateTimeOffset.MaxValue"/> counts. AppKit's account deletion sets it, and
+    /// an app that deactivates users with a lockout uses it too. A lockout after wrong passwords blocks only the password sign-in on the login page, so locking
+    /// the account from outside cannot end the user's connections.
+    /// </summary>
     public async Task<string?> CheckAllowedAsync(TUser user)
     {
-        if (await users.IsLockedOutAsync(user).ConfigureAwait(false))
+        if (users.SupportsUserLockout
+            && await users.GetLockoutEndDateAsync(user).ConfigureAwait(false) == DateTimeOffset.MaxValue)
         {
-            return "user locked out";
+            return "user locked out for good";
         }
 
         if (check.IsActive is { } isActive && !isActive(user))

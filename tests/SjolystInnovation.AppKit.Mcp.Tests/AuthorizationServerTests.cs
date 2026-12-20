@@ -494,7 +494,19 @@ public sealed class AuthorizationServerTests
     }
 
     [Fact]
-    public async Task A_refresh_after_a_lockout_is_invalid_grant()
+    public async Task A_refresh_after_a_permanent_lockout_is_invalid_grant()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var refreshToken = await RefreshTokenAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
+
+        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+    }
+
+    [Fact]
+    public async Task A_refresh_after_a_temporary_lockout_still_works()
     {
         var (host, userId) = await StartSignedInAsync();
         await using var disposeHost = host;
@@ -502,7 +514,33 @@ public sealed class AuthorizationServerTests
 
         await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddYears(1)));
 
-        await AssertInvalidGrantAsync(await RefreshAsync(host, refreshToken));
+        Assert.Equal(HttpStatusCode.OK, (await RefreshAsync(host, refreshToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_code_is_not_redeemed_after_a_permanent_lockout()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
+
+        await AssertInvalidGrantAsync(await RedeemAsync(host, code, verifier));
+    }
+
+    [Fact]
+    public async Task A_code_is_redeemed_after_a_temporary_lockout()
+    {
+        var (host, userId) = await StartSignedInAsync();
+        await using var disposeHost = host;
+        var (verifier, challenge) = TestHost.Pkce();
+        var (code, _) = await AuthorizeAsync(host, challenge);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
+
+        Assert.Equal(HttpStatusCode.OK, (await RedeemAsync(host, code, verifier)).StatusCode);
     }
 
     [Fact]

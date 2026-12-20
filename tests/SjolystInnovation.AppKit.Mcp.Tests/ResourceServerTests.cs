@@ -258,7 +258,7 @@ public sealed class ResourceServerTests
     }
 
     [Fact]
-    public async Task A_locked_out_user_is_refused_after_the_cache_window()
+    public async Task A_permanently_locked_out_user_is_refused_after_the_cache_window()
     {
         var (host, userId) = await StartWithAdminAsync();
         await using var disposeHost = host;
@@ -268,6 +268,19 @@ public sealed class ResourceServerTests
 
         host.Time.Advance(TimeSpan.FromSeconds(61));
         AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
+    }
+
+    [Fact]
+    public async Task A_temporarily_locked_out_user_keeps_the_connection()
+    {
+        var (host, userId) = await StartWithAdminAsync();
+        await using var disposeHost = host;
+        var (access, _) = await ResourceHost.ConnectAsync(host);
+
+        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
+
+        host.Time.Advance(TimeSpan.FromSeconds(61));
+        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
     }
 
     [Fact]
