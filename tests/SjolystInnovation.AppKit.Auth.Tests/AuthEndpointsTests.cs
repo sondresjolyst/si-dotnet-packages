@@ -78,7 +78,8 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         }
     }
 
-    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, string prefix = "/api/auth", bool fileDb = false, Dictionary<string, string?>? configuration = null)
+    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, string prefix = "/api/auth", bool fileDb = false, Dictionary<string, string?>? configuration = null,
+        Action<IServiceCollection>? services = null)
     {
         // Parallel requests need their own connections, so they run on a database file.
         if (fileDb)
@@ -105,6 +106,7 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
                     s.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
                     s.AddAppKitAuth<IdentityTestDbContext>(context.Configuration.GetSection("Jwt"));
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(_emails);
+                    services?.Invoke(s);
                     s.AddRouting();
                 })
                 .Configure(app =>
@@ -375,6 +377,55 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         var response = await PostAsync("logout", new { refreshToken });
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(0, Db(db => db.RefreshTokens.Count()));
+    }
+
+    private sealed class SignedOutRecorder : ISignedOutHandler
+    {
+        public List<string> UserIds { get; } = [];
+
+        public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken)
+        {
+            UserIds.Add(userId);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ThrowingSignedOutHandler : ISignedOutHandler
+    {
+        public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("The handler failed.");
+    }
+
+    [Fact]
+    public async Task Logout_runs_the_signed_out_handlers_only_for_a_live_token()
+    {
+        var recorder = new SignedOutRecorder();
+        await StartAsync(services: s => s.AddSingleton<ISignedOutHandler>(recorder));
+        await UserAsync();
+        var (_, refreshToken) = await LoginAsync();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
+
+        Assert.Equal(["u1"], recorder.UserIds);
+    }
+
+    [Fact]
+    public async Task Logout_answers_204_and_runs_the_other_handlers_when_one_throws()
+    {
+        var recorder = new SignedOutRecorder();
+        await StartAsync(services: s => s
+            .AddSingleton<ISignedOutHandler>(new ThrowingSignedOutHandler())
+            .AddSingleton<ISignedOutHandler>(recorder));
+        await UserAsync();
+        var (_, refreshToken) = await LoginAsync();
+
+        var response = await PostAsync("logout", new { refreshToken });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(["u1"], recorder.UserIds);
         Assert.Equal(0, Db(db => db.RefreshTokens.Count()));
     }
 

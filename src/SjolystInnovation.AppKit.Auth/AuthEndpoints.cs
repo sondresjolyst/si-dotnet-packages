@@ -24,6 +24,16 @@ public interface IAuthEmails<in TUser>
     Task SendInviteAsync(TUser user, string code, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Runs when a user signs out with a refresh token that was still live. Register one to clean up what belongs to the
+/// session, such as tokens from an outside provider. A handler that throws is logged and the sign-out still succeeds.
+/// </summary>
+public interface ISignedOutHandler
+{
+    /// <summary>Handles the sign-out of <paramref name="userId"/> after the refresh token is revoked.</summary>
+    Task OnSignedOutAsync(string userId, CancellationToken cancellationToken);
+}
+
 internal sealed record LoginRequest(string? Email, string? Password);
 internal sealed record RefreshTokenRequest(string? Token, string? RefreshToken);
 internal sealed record LogoutRequest(string? RefreshToken);
@@ -73,7 +83,7 @@ public static partial class AuthEndpointsExtensions
         var group = endpoints.MapGroup(prefix).AllowAnonymous();
         group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
         group.MapPost("refresh-token", (RefreshTokenRequest request, HttpContext http) => handlers.RefreshAsync(request, http));
-        group.MapPost("logout", (LogoutRequest request, HttpContext http) => AuthHandlers<TUser, TContext>.LogoutAsync(request, http));
+        group.MapPost("logout", (LogoutRequest request, HttpContext http) => handlers.LogoutAsync(request, http));
         group.MapPost("request-password-reset", (PasswordResetRequest request, HttpContext http) => handlers.RequestResetAsync(request, http));
         group.MapPost("reset-password", (ResetPasswordRequest request, HttpContext http) => handlers.ResetAsync(request, http));
         return group;
@@ -89,6 +99,9 @@ public static partial class AuthEndpointsExtensions
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Refresh refused for user {UserId}: {Status}.")]
         public static partial void RefreshRefused(ILogger logger, string userId, RotationStatus status);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "A sign-out handler failed for user {UserId}.")]
+        public static partial void SignedOutHandlerFailed(ILogger logger, Exception exception, string userId);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Password reset code sent to user {UserId}.")]
         public static partial void ResetRequested(ILogger logger, string userId);
@@ -192,15 +205,35 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
         return await TokensAsync(http, user, jwt.Build(user, await users.GetRolesAsync(user)), rotation.RefreshToken!);
     }
 
-    public static async Task<IResult> LogoutAsync(LogoutRequest request, HttpContext http)
+    public async Task<IResult> LogoutAsync(LogoutRequest request, HttpContext http)
     {
-        var refreshTokens = Get<IRefreshTokenService>(http);
+        var (refreshTokens, db) = (Get<IRefreshTokenService>(http), Get<TContext>(http));
         if (Validate(("RefreshToken", request.RefreshToken, false)) is { } invalid)
             return invalid;
 
+        var hashed = VerificationCodes.Hash(request.RefreshToken!);
+        var userId = await db.RefreshTokens.Where(t => t.Token == hashed && t.Revoked == null)
+            .Select(t => t.UserId).FirstOrDefaultAsync(http.RequestAborted);
         // The response is the same whether or not the token was live, so it reveals nothing.
-        await refreshTokens.RevokeAsync(request.RefreshToken!, http.RequestAborted);
+        if (await refreshTokens.RevokeAsync(request.RefreshToken!, http.RequestAborted) && userId is not null)
+            await RunSignedOutHandlersAsync(http, userId);
         return TypedResults.NoContent();
+    }
+
+    // The token is already gone, so a failing handler must not turn the sign-out into an error.
+    private async Task RunSignedOutHandlersAsync(HttpContext http, string userId)
+    {
+        foreach (var handler in http.RequestServices.GetServices<ISignedOutHandler>())
+        {
+            try
+            {
+                await handler.OnSignedOutAsync(userId, http.RequestAborted);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                AuthEndpointsExtensions.Log.SignedOutHandlerFailed(logger, e, userId);
+            }
+        }
     }
 
     public async Task<IResult> RequestResetAsync(PasswordResetRequest request, HttpContext http)
