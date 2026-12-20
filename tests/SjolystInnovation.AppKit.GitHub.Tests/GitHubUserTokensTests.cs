@@ -26,6 +26,12 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
 
         public int Calls => _calls;
 
+        /// <summary>Answers for the next calls, in order. After that RefreshBody answers with 200.</summary>
+        public Queue<(HttpStatusCode Status, string Body)> Script { get; } = new();
+
+        /// <summary>Runs while GitHub is answering, to simulate another process.</summary>
+        public Func<Task>? DuringRequest { get; set; }
+
         public string? Form { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -35,9 +41,12 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
             Interlocked.Increment(ref _calls);
             Form = await request.Content!.ReadAsStringAsync(cancellationToken);
             await Task.Delay(100, cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.OK)
+            if (DuringRequest is { } during)
+                await during();
+            var (status, body) = Script.TryDequeue(out var next) ? next : (HttpStatusCode.OK, RefreshBody);
+            return new HttpResponseMessage(status)
             {
-                Content = new StringContent(RefreshBody, System.Text.Encoding.UTF8, "application/json"),
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
             };
         }
     }
@@ -138,7 +147,7 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Failed_refresh_returns_null_and_keeps_nothing_stale()
+    public async Task Rejected_refresh_token_removes_the_stored_tokens()
     {
         await StartAsync(Now.AddMinutes(2), Now.AddDays(100));
         _github.RefreshBody = """{"error":"bad_refresh_token"}""";
@@ -146,7 +155,56 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
         Assert.Null(await GetAsync());
 
         Assert.Null(await StoredAsync("access_token"));
+        Assert.Null(await StoredAsync("refresh_token"));
         Assert.Null(await StoredAsync("access_token_expires_at"));
+    }
+
+    [Fact]
+    public async Task Transient_refresh_failure_keeps_tokens_and_the_next_call_refreshes()
+    {
+        await StartAsync(Now.AddMinutes(2), Now.AddDays(100));
+        _github.Script.Enqueue((HttpStatusCode.InternalServerError, "{}"));
+
+        Assert.Null(await GetAsync());
+
+        Assert.Equal("ghu_old", Protector().Unprotect((await StoredAsync("access_token"))!));
+        Assert.Equal("ghr_old", Protector().Unprotect((await StoredAsync("refresh_token"))!));
+        Assert.Equal("ghu_new", await GetAsync());
+        Assert.Equal(2, _github.Calls);
+    }
+
+    [Fact]
+    public async Task Rejected_refresh_after_another_process_rotated_keeps_the_new_tokens()
+    {
+        await StartAsync(Now.AddMinutes(2), Now.AddDays(100));
+        _github.RefreshBody = """{"error":"bad_refresh_token"}""";
+        _github.DuringRequest = async () =>
+        {
+            using var scope = _services.CreateScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
+            var user = (await users.FindByIdAsync(_userId))!;
+            await SetAsync(users, user, "access_token", Protector().Protect("ghu_other"));
+            await SetAsync(users, user, "refresh_token", Protector().Protect("ghr_other"));
+            await SetAsync(users, user, "access_token_expires_at", Iso(Now.AddHours(8)));
+        };
+
+        Assert.Equal("ghu_other", await GetAsync());
+
+        Assert.Equal("ghr_other", Protector().Unprotect((await StoredAsync("refresh_token"))!));
+    }
+
+    [Fact]
+    public async Task Missing_access_token_is_refreshed_with_the_refresh_token()
+    {
+        await StartAsync(Now.AddHours(1), Now.AddDays(100));
+        using (var scope = _services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
+            var user = (await users.FindByIdAsync(_userId))!;
+            await users.RemoveAuthenticationTokenAsync(user, "GitHub", "access_token");
+        }
+
+        Assert.Equal("ghu_new", await GetAsync());
     }
 
     [Fact]
@@ -186,8 +244,10 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
             var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
             var user = (await users.FindByIdAsync(_userId))!;
             await SetAsync(users, user, "access_token", "not-protected");
+            await SetAsync(users, user, "refresh_token", "not-protected");
         }
 
         Assert.Null(await GetAsync());
+        Assert.Equal(0, _github.Calls);
     }
 }

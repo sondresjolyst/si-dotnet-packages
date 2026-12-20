@@ -50,6 +50,7 @@ public static class GitHubServiceCollectionExtensions
             sp.GetRequiredService<UserManager<TUser>>(),
             sp.GetRequiredService<IDataProtectionProvider>(),
             sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<ILogger<GitHubUserTokens<TUser>>>()));
         return services;
     }

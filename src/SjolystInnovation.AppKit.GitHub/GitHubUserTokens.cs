@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace SjolystInnovation.AppKit.GitHub;
@@ -26,6 +27,7 @@ internal sealed partial class GitHubUserTokens<TUser>(
     UserManager<TUser> users,
     IDataProtectionProvider dataProtection,
     TimeProvider time,
+    IServiceScopeFactory scopes,
     ILogger<GitHubUserTokens<TUser>> logger) : IGitHubUserTokens
     where TUser : IdentityUser
 {
@@ -57,15 +59,11 @@ internal sealed partial class GitHubUserTokens<TUser>(
     private async Task<string?> GetOrRefreshAsync(TUser user, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
-        var access = await ReadAsync(user, GitHubSignIn.AccessTokenName);
-        if (access is null)
-            return null;
-        var accessExpires = ParseTime(await users.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenExpiresAtName));
-        // A token without a stored expiry does not expire.
-        if (accessExpires is null || accessExpires.Value - now >= MinimumLifetime)
+        var access = await ReadAsync(users, user, GitHubSignIn.AccessTokenName);
+        if (access is not null && await IsFreshAsync(users, user, now))
             return access;
 
-        var refresh = await ReadAsync(user, GitHubSignIn.RefreshTokenName);
+        var refresh = await ReadAsync(users, user, GitHubSignIn.RefreshTokenName);
         if (refresh is null)
             return null;
         var refreshExpires = ParseTime(await users.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.RefreshTokenExpiresAtName));
@@ -75,22 +73,52 @@ internal sealed partial class GitHubUserTokens<TUser>(
             return null;
         }
 
-        var tokens = await client.RefreshAsync(refresh, cancellationToken);
-        if (tokens is null)
+        var result = await client.RefreshAsync(refresh, cancellationToken);
+        if (result.Tokens is { } tokens)
         {
-            // The old access token is close to expiry and must not be used again.
-            await users.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenName);
-            await users.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenExpiresAtName);
-            return null;
+            if (!await StoreAsync(user, tokens, time.GetUtcNow()))
+                Log.StoreFailed(logger);
+            return tokens.AccessToken;
         }
-        if (!await StoreAsync(user, tokens, time.GetUtcNow()))
-            Log.StoreFailed(logger);
-        return tokens.AccessToken;
+        // A timeout or a 5xx leaves everything as it was, so the next call tries again.
+        return result.Rejected ? await HandleRejectionAsync(user.Id, refresh) : null;
     }
 
-    private async Task<string?> ReadAsync(TUser user, string name)
+    // Another process may have refreshed in the meantime and rotated the refresh token, so the tokens are read
+    // again in a new scope, which does not share cached rows with this one.
+    private async Task<string?> HandleRejectionAsync(string userId, string usedRefreshToken)
     {
-        var stored = await users.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
+        using var scope = scopes.CreateScope();
+        var fresh = scope.ServiceProvider.GetRequiredService<UserManager<TUser>>();
+        var user = await fresh.FindByIdAsync(userId);
+        if (user is null)
+            return null;
+        var stored = await ReadAsync(fresh, user, GitHubSignIn.RefreshTokenName);
+        if (stored is not null && stored != usedRefreshToken)
+        {
+            var access = await ReadAsync(fresh, user, GitHubSignIn.AccessTokenName);
+            return access is not null && await IsFreshAsync(fresh, user, time.GetUtcNow()) ? access : null;
+        }
+        await RemoveAllAsync(fresh, user);
+        return null;
+    }
+
+    // A token without a stored expiry does not expire.
+    private static async Task<bool> IsFreshAsync(UserManager<TUser> manager, TUser user, DateTimeOffset now)
+    {
+        var expires = ParseTime(await manager.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, GitHubSignIn.AccessTokenExpiresAtName));
+        return expires is null || expires.Value - now >= MinimumLifetime;
+    }
+
+    private static async Task RemoveAllAsync(UserManager<TUser> manager, TUser user)
+    {
+        foreach (var name in GitHubSignIn.AllTokenNames)
+            await manager.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
+    }
+
+    private async Task<string?> ReadAsync(UserManager<TUser> manager, TUser user, string name)
+    {
+        var stored = await manager.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
         if (string.IsNullOrEmpty(stored))
             return null;
         try

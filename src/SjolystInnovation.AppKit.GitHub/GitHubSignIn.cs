@@ -28,6 +28,12 @@ public static class GitHubSignIn
     /// <summary>The token name of the refresh token expiry, an ISO 8601 UTC time.</summary>
     public const string RefreshTokenExpiresAtName = "refresh_token_expires_at";
 
+    /// <summary>Every token name the package stores.</summary>
+    internal static readonly string[] AllTokenNames =
+    [
+        AccessTokenName, RefreshTokenName, AccessTokenExpiresAtName, RefreshTokenExpiresAtName,
+    ];
+
     /// <summary>The Data Protection purpose of the stored tokens.</summary>
     public const string ProtectorPurpose = "SjolystInnovation.AppKit.GitHub.Tokens";
 }
