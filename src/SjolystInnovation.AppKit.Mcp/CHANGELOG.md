@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.2.0...SjolystInnovation.AppKit.Mcp-v0.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **mcp:** skip the app's bearer scheme on the MCP endpoint ([#202](https://github.com/sondresjolyst/si-dotnet-packages/issues/202)) ([8cbfd47](https://github.com/sondresjolyst/si-dotnet-packages/commit/8cbfd478713d808beca36387fbaad502a539bd19))
+
 ## [0.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.1.0...SjolystInnovation.AppKit.Mcp-v0.2.0) (2026-12-20)
 
 
