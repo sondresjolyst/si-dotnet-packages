@@ -59,9 +59,6 @@ internal sealed class GitHubSignInProvider<TUser>(
 {
     private readonly IDataProtector _protector = dataProtection.CreateProtector(GitHubSignIn.ProtectorPurpose);
 
-    // The tokens of this sign-in, kept until the endpoint has checked the user. The provider is scoped to the request.
-    private GitHubTokens? _tokens;
-
     public string Provider => GitHubSignIn.ProviderName;
 
     public async Task<ExternalSignInResult<TUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
@@ -106,16 +103,12 @@ internal sealed class GitHubSignInProvider<TUser>(
             }
         }
 
-        _tokens = tokens;
-        return ExternalSignInResult<TUser>.Success(user);
-    }
-
-    public async Task CompleteAsync(TUser user, CancellationToken cancellationToken)
-    {
-        var tokens = _tokens ?? throw new InvalidOperationException("CompleteAsync runs only after a successful SignInAsync.");
-        _tokens = null;
-        if (!await StoreTokensAsync(user, tokens))
-            throw new InvalidOperationException("The GitHub tokens could not be stored.");
+        // The tokens are stored only once the endpoint has checked the user.
+        return ExternalSignInResult<TUser>.Success(user, async (signedIn, _) =>
+        {
+            if (!await StoreTokensAsync(signedIn, tokens))
+                throw new InvalidOperationException("The GitHub tokens could not be stored.");
+        });
     }
 
     private async Task<bool> StoreTokensAsync(TUser user, GitHubTokens tokens)

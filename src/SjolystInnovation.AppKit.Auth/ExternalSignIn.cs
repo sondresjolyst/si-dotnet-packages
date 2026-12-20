@@ -20,17 +20,11 @@ public interface IAppKitExternalSignIn<TUser> where TUser : IdentityUser
 
     /// <summary>
     /// Trades the code for the person and finds or creates their account. Return <see cref="ExternalSignInResult{TUser}.Failure"/>
-    /// for a refusal, and the endpoint answers with its code and status. Keep what the provider gave, such as its tokens,
-    /// until <see cref="CompleteAsync"/>, because the endpoint may still refuse the user.
+    /// for a refusal, and the endpoint answers with its code and status. The endpoint may still refuse the user, so pass
+    /// what must only be stored for a user who gets in, such as the provider's tokens, as the completion of
+    /// <see cref="ExternalSignInResult{TUser}.Success"/>.
     /// </summary>
     Task<ExternalSignInResult<TUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Runs after <see cref="SignInAsync"/> succeeded and the user passed the endpoint's checks, right before the endpoint
-    /// issues tokens. Store what belongs to the sign-in here. If it throws, the endpoint answers 400
-    /// <c>externalSignInFailed</c> and issues no tokens.
-    /// </summary>
-    Task CompleteAsync(TUser user, CancellationToken cancellationToken);
 }
 
 /// <summary>What the client sent to sign in with a provider.</summary>
@@ -56,13 +50,20 @@ public sealed record ExternalSignInResult<TUser> where TUser : IdentityUser
     /// <summary>The HTTP status of a refusal.</summary>
     public int Status { get; private init; }
 
-    /// <summary>The person signed in as <paramref name="user"/>.</summary>
+    /// <summary>The completion of a success, or null. See <see cref="Success"/>.</summary>
+    public Func<TUser, CancellationToken, Task>? Complete { get; private init; }
+
+    /// <summary>
+    /// The person signed in as <paramref name="user"/>. The endpoint runs <paramref name="complete"/> after the user passed
+    /// its checks, right before it issues tokens, so store what belongs to the sign-in there. If it throws, the endpoint
+    /// answers 400 <c>externalSignInFailed</c> and issues no tokens.
+    /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000:Do not declare static members on generic types",
         Justification = "ExternalSignInResult<TUser>.Success reads best at the call site, and the type argument is inferred from the user.")]
-    public static ExternalSignInResult<TUser> Success(TUser user)
+    public static ExternalSignInResult<TUser> Success(TUser user, Func<TUser, CancellationToken, Task>? complete = null)
     {
         ArgumentNullException.ThrowIfNull(user);
-        return new() { User = user, Status = StatusCodes.Status200OK };
+        return new() { User = user, Status = StatusCodes.Status200OK, Complete = complete };
     }
 
     /// <summary>
@@ -160,14 +161,17 @@ public static partial class ExternalSignInEndpointsExtensions
             return AuthResults.Error(AuthErrorCodes.InactiveAccount, "This account cannot sign in.", StatusCodes.Status403Forbidden);
         }
 
-        try
+        if (result.Complete is { } complete)
         {
-            await handler.CompleteAsync(user, http.RequestAborted);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            Log.CompleteFailed(logger, e, user.Id, handler.Provider);
-            return AuthResults.Error(AuthErrorCodes.ExternalSignInFailed, "Sign-in with the provider failed.", StatusCodes.Status400BadRequest);
+            try
+            {
+                await complete(user, http.RequestAborted);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log.CompleteFailed(logger, e, user.Id, handler.Provider);
+                return AuthResults.Error(AuthErrorCodes.ExternalSignInFailed, "Sign-in with the provider failed.", StatusCodes.Status400BadRequest);
+            }
         }
 
         var token = services.GetRequiredService<IJwtTokenService>().Build(user, await users.GetRolesAsync(user));

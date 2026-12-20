@@ -30,13 +30,15 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         public bool CompleteFails { get; set; }
 
+        // A success gets a completion that records the user, or throws when CompleteFails is set.
         public Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
         {
             Received = request;
-            return Task.FromResult(Answer(request));
+            var answer = Answer(request);
+            return Task.FromResult(answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer);
         }
 
-        public Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
+        private Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
         {
             if (CompleteFails)
                 throw new InvalidOperationException("The provider could not store its tokens.");
