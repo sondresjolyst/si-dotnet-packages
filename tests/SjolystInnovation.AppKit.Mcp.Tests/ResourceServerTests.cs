@@ -169,9 +169,17 @@ public sealed class ResourceServerTests
     [Fact]
     public async Task A_token_without_content_read_is_forbidden()
     {
-        var (host, _) = await StartWithAdminAsync();
+        // The authorize endpoint refuses a request without content:read, so the token loses it after the grant.
+        var (host, _) = await StartWithAdminAsync(services: s => s.AddOpenIddict().AddServer(server =>
+            server.AddEventHandler<ProcessSignInContext>(b => b
+                .UseInlineHandler(context =>
+                {
+                    context.AccessTokenPrincipal?.SetScopes(AppKitMcpScopes.ContentWrite);
+                    return ValueTask.CompletedTask;
+                })
+                .SetOrder(OpenIddictServerHandlers.PrepareAccessTokenPrincipal.Descriptor.Order + 1))));
         await using var disposeHost = host;
-        var (access, _) = await ResourceHost.ConnectAsync(host, scope: "content:write");
+        var (access, _) = await ResourceHost.ConnectAsync(host);
 
         var response = await ResourceHost.PostMcpAsync(host, access);
 

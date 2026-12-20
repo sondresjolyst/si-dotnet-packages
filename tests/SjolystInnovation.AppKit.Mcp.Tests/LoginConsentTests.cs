@@ -558,8 +558,10 @@ public sealed partial class LoginConsentTests
 
     [Theory]
     [InlineData("offline_access")]
+    [InlineData("content:write")]
+    [InlineData("content:write offline_access")]
     [InlineData(null)]
-    public async Task A_request_without_a_content_scope_is_refused_with_invalid_scope(string? scope)
+    public async Task A_request_without_content_read_is_refused_with_invalid_scope(string? scope)
     {
         var (host, _) = await StartWithAdminAsync();
         await using var _host = host;

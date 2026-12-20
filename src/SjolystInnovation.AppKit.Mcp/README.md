@@ -82,7 +82,7 @@ app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
 
 OpenIddict answers `/oauth/token` and the metadata endpoints inside `UseAuthentication()`, before endpoint routing runs them. A convention on the group does not reach them. `RequireRateLimiting` on the group covers the sign-in page, the consent page and the authorize endpoint, and only when `UseRateLimiter()` runs before `UseAuthentication()`. To limit `/oauth/token`, add a rate limiter rule that matches on the request path.
 
-A request must ask for `content:read` or `content:write`. A request for neither is refused with `invalid_scope`.
+A request must ask for `content:read`, because the MCP endpoint needs it. A request without it is refused with `invalid_scope`, even when it asks for `content:write`.
 
 ### Two-step sign-in
 

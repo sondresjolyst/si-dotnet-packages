@@ -372,8 +372,9 @@ internal sealed class RequireMcpResource(IOptions<AppKitMcpOptions> options)
 }
 
 /// <summary>
-/// Requires content:read or content:write on an authorize request. A request for neither would grant nothing the
-/// MCP endpoint accepts, so it is refused with invalid_scope instead of reaching the consent page.
+/// Requires content:read on an authorize request. The MCP endpoint needs content:read, so a request without it,
+/// even one for content:write, would grant nothing the endpoint accepts. It is refused with invalid_scope instead
+/// of reaching the consent page.
 /// </summary>
 internal sealed class RequireContentScope : IOpenIddictServerHandler<ValidateAuthorizationRequestContext>
 {
@@ -387,11 +388,11 @@ internal sealed class RequireContentScope : IOpenIddictServerHandler<ValidateAut
     public ValueTask HandleAsync(ValidateAuthorizationRequestContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!context.Request.HasScope(AppKitMcpScopes.ContentRead) && !context.Request.HasScope(AppKitMcpScopes.ContentWrite))
+        if (!context.Request.HasScope(AppKitMcpScopes.ContentRead))
         {
             context.Reject(
                 error: Errors.InvalidScope,
-                description: "The scope parameter must include content:read or content:write.");
+                description: "The scope parameter must include content:read.");
         }
 
         return ValueTask.CompletedTask;
