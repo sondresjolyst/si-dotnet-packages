@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -78,7 +79,8 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         }
     }
 
-    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, string prefix = "/api/auth", bool fileDb = false, Dictionary<string, string?>? configuration = null)
+    private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, string prefix = "/api/auth", bool fileDb = false, Dictionary<string, string?>? configuration = null,
+        Action<IServiceCollection>? services = null)
     {
         // Parallel requests need their own connections, so they run on a database file.
         if (fileDb)
@@ -105,6 +107,7 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
                     s.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
                     s.AddAppKitAuth<IdentityTestDbContext>(context.Configuration.GetSection("Jwt"));
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(_emails);
+                    services?.Invoke(s);
                     s.AddRouting();
                 })
                 .Configure(app =>
@@ -268,6 +271,30 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Without_password_sign_in_only_refresh_and_logout_are_mapped_and_no_emails_are_needed()
+    {
+        await StartAsync(o => o.PasswordSignIn = false, services: s => s.RemoveAll<IAuthEmails<IdentityTestUser>>());
+        await UserAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("login", new { email = "u1@example.invalid", password = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("reset-password", new { email = "u1@example.invalid", code = "123456", newPassword = "Password2" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync("refresh-token", new { token = "not-a-jwt", refreshToken = "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Password_sign_in_is_mapped_by_default()
+    {
+        await StartAsync();
+        await UserAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("login", new { email = "u1@example.invalid", password = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
+        Assert.Single(_emails.Sent);
+    }
+
+    [Fact]
     public async Task The_prefix_can_be_changed()
     {
         await StartAsync(prefix: "/auth");
@@ -375,6 +402,55 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         var response = await PostAsync("logout", new { refreshToken });
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(0, Db(db => db.RefreshTokens.Count()));
+    }
+
+    private sealed class SignedOutRecorder : ISignedOutHandler
+    {
+        public List<string> UserIds { get; } = [];
+
+        public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken)
+        {
+            UserIds.Add(userId);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ThrowingSignedOutHandler : ISignedOutHandler
+    {
+        public Task OnSignedOutAsync(string userId, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("The handler failed.");
+    }
+
+    [Fact]
+    public async Task Logout_runs_the_signed_out_handlers_only_for_a_live_token()
+    {
+        var recorder = new SignedOutRecorder();
+        await StartAsync(services: s => s.AddSingleton<ISignedOutHandler>(recorder));
+        await UserAsync();
+        var (_, refreshToken) = await LoginAsync();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
+
+        Assert.Equal(["u1"], recorder.UserIds);
+    }
+
+    [Fact]
+    public async Task Logout_answers_204_and_runs_the_other_handlers_when_one_throws()
+    {
+        var recorder = new SignedOutRecorder();
+        await StartAsync(services: s => s
+            .AddSingleton<ISignedOutHandler>(new ThrowingSignedOutHandler())
+            .AddSingleton<ISignedOutHandler>(recorder));
+        await UserAsync();
+        var (_, refreshToken) = await LoginAsync();
+
+        var response = await PostAsync("logout", new { refreshToken });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(["u1"], recorder.UserIds);
         Assert.Equal(0, Db(db => db.RefreshTokens.Count()));
     }
 

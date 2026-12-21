@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace SjolystInnovation.AppKit.Auth;
 
@@ -165,6 +166,21 @@ public static class AuthErrorCodes
     /// keyed by <c>UserName</c>, for a user name under <c>MinUserNameLength</c>.
     /// </summary>
     public const string TooShort = "tooShort";
+
+    /// <summary>The path names a provider the app has not registered for external sign-in. The answer is 404.</summary>
+    public const string UnknownProvider = "unknownProvider";
+
+    /// <summary>The provider could not sign the person in, for example because the code was wrong or expired. The answer is 400.</summary>
+    public const string ExternalSignInFailed = "externalSignInFailed";
+
+    /// <summary>The provider knows the person but the app does not let them in. The answer is 403.</summary>
+    public const string NotAllowed = "notAllowed";
+
+    /// <summary>The provider gave no email address the app can use for the account. The answer is 400.</summary>
+    public const string EmailUnavailable = "emailUnavailable";
+
+    /// <summary>The account is not active, so it cannot sign in. The answer is 403.</summary>
+    public const string InactiveAccount = "inactiveAccount";
 }
 
 /// <summary>
@@ -176,6 +192,17 @@ internal sealed record AuthError(string Message, string Code,
 
 internal static class AuthResults
 {
+    public const string LockedOutMessage = "Too many failed attempts. This login is temporarily locked, try again later.";
+
+    // An app that opted in to sign-up also tells the client whether the email is confirmed and which documents to accept again.
+    public static async Task<IResult> TokensAsync<TUser>(HttpContext http, TUser user, string token, string refreshToken)
+        where TUser : IdentityUser
+    {
+        if (http.RequestServices.GetService<IPendingConsentReader>() is not { } reader)
+            return TypedResults.Ok(new TokenResponse(token, refreshToken));
+        return TypedResults.Ok(new SignUpTokenResponse(token, refreshToken, user.EmailConfirmed, await reader.GetPendingAsync(user.Id, http.RequestAborted)));
+    }
+
     public static JsonHttpResult<AuthError> Error(string code, string message, int status, string? document = null) =>
         TypedResults.Json(new AuthError(message, code, document), statusCode: status);
 

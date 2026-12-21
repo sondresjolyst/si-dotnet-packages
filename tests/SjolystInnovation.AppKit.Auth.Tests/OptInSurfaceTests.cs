@@ -27,6 +27,8 @@ public class OptInSurfaceTests
         "IAccountConsentDbContext", "IConsentRequirements", "IConsentVersionSource", "IEmailVerifiedHandler",
         "IRegistrationEmails", "IRegistrationHandler", "ConsentRequirement", "SelfRegistrationServiceCollectionExtensions",
         "PendingConsent", "SignUpMailLog", "AppKitEndpointFilterExtensions", "IRemovalReminderUser", "IUnverifiedAccountCleanup", "UnverifiedCleanupResult", "ISignUpGuard",
+        "IAppKitExternalSignIn", "ExternalSignInRequest", "ExternalSignInResult", "ExternalSignInEndpointsExtensions",
+        "ISignedOutHandler",
     ];
 
     private static string[] PublicNames() =>

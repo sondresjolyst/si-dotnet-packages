@@ -24,6 +24,16 @@ public interface IAuthEmails<in TUser>
     Task SendInviteAsync(TUser user, string code, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Runs when a user signs out with a refresh token that was not yet revoked. Register one to clean up what belongs to the
+/// session, such as tokens from an outside provider. A handler that throws is logged and the sign-out still succeeds.
+/// </summary>
+public interface ISignedOutHandler
+{
+    /// <summary>Handles the sign-out of <paramref name="userId"/> after the refresh token is revoked.</summary>
+    Task OnSignedOutAsync(string userId, CancellationToken cancellationToken);
+}
+
 internal sealed record LoginRequest(string? Email, string? Password);
 internal sealed record RefreshTokenRequest(string? Token, string? RefreshToken);
 internal sealed record LogoutRequest(string? RefreshToken);
@@ -43,6 +53,14 @@ public sealed class AppKitAuthEndpointOptions<TUser>
     /// set, every user is active.
     /// </summary>
     public Func<TUser, bool>? IsActive { get; set; }
+
+    /// <summary>
+    /// Whether people sign in with a password. When false, <c>login</c>, <c>request-password-reset</c>, and
+    /// <c>reset-password</c> are not mapped and the app needs no <see cref="IAuthEmails{TUser}"/>. Use it for an app
+    /// where people sign in only through external providers. <c>refresh-token</c> and <c>logout</c> are always
+    /// mapped. The default is true.
+    /// </summary>
+    public bool PasswordSignIn { get; set; } = true;
 }
 
 /// <summary>Maps the auth endpoints.</summary>
@@ -55,7 +73,8 @@ public static partial class AuthEndpointsExtensions
     /// <c>login</c> and <c>refresh-token</c> also hold <c>emailVerified</c> and <c>pendingConsents</c>, a list of
     /// <c>document</c> and <c>version</c>. Other apps get <c>token</c> and <c>refreshToken</c> only. They need
     /// Identity with a <see cref="SignInManager{TUser}"/>, <see cref="AuthServiceCollectionExtensions.AddAppKitAuth{TContext}"/>,
-    /// and an <see cref="IAuthEmails{TUser}"/>. An error returns a <c>message</c> and a <c>code</c>. A
+    /// and an <see cref="IAuthEmails{TUser}"/> unless <see cref="AppKitAuthEndpointOptions{TUser}.PasswordSignIn"/> is false,
+    /// which leaves out <c>login</c>, <c>request-password-reset</c>, and <c>reset-password</c>. An error returns a <c>message</c> and a <c>code</c>. A
     /// missing or malformed field, or a password Identity rejects, returns a validation problem with a
     /// code for each field error. A reset whose result cannot be saved answers 409 <c>tryAgain</c>. When the app called <see cref="SelfRegistrationServiceCollectionExtensions.AddAppKitSelfRegistration{TUser, TContext}"/>, a right reset code on an account with an unconfirmed email also confirms the email and runs the <see cref="IEmailVerifiedHandler{TUser}"/> handlers, and the access tokens issued before the reset stop working at once. <see cref="AuthErrorCodes"/> lists the codes.
     /// </summary>
@@ -70,12 +89,16 @@ public static partial class AuthEndpointsExtensions
         var logger = endpoints.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SjolystInnovation.AppKit.Auth.Endpoints");
         var handlers = new AuthHandlers<TUser, TContext>(options, logger);
 
-        var group = endpoints.MapGroup(prefix).AllowAnonymous();
-        group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
+        // The external sign-in endpoint on this group reads the options from the metadata when it gets none of its own.
+        var group = endpoints.MapGroup(prefix).AllowAnonymous().WithMetadata(options);
         group.MapPost("refresh-token", (RefreshTokenRequest request, HttpContext http) => handlers.RefreshAsync(request, http));
-        group.MapPost("logout", (LogoutRequest request, HttpContext http) => AuthHandlers<TUser, TContext>.LogoutAsync(request, http));
-        group.MapPost("request-password-reset", (PasswordResetRequest request, HttpContext http) => handlers.RequestResetAsync(request, http));
-        group.MapPost("reset-password", (ResetPasswordRequest request, HttpContext http) => handlers.ResetAsync(request, http));
+        group.MapPost("logout", (LogoutRequest request, HttpContext http) => handlers.LogoutAsync(request, http));
+        if (options.PasswordSignIn)
+        {
+            group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
+            group.MapPost("request-password-reset", (PasswordResetRequest request, HttpContext http) => handlers.RequestResetAsync(request, http));
+            group.MapPost("reset-password", (ResetPasswordRequest request, HttpContext http) => handlers.ResetAsync(request, http));
+        }
         return group;
     }
 
@@ -89,6 +112,9 @@ public static partial class AuthEndpointsExtensions
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Refresh refused for user {UserId}: {Status}.")]
         public static partial void RefreshRefused(ILogger logger, string userId, RotationStatus status);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "A sign-out handler failed for user {UserId}.")]
+        public static partial void SignedOutHandlerFailed(ILogger logger, Exception exception, string userId);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Password reset code sent to user {UserId}.")]
         public static partial void ResetRequested(ILogger logger, string userId);
@@ -148,7 +174,7 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
             if (result.IsLockedOut)
             {
                 AuthEndpointsExtensions.Log.LockedOut(logger, user.Id);
-                return Error(AuthErrorCodes.LockedOut, "Too many failed attempts. This login is temporarily locked, try again later.", StatusCodes.Status401Unauthorized);
+                return Error(AuthErrorCodes.LockedOut, AuthResults.LockedOutMessage, StatusCodes.Status401Unauthorized);
             }
             AuthEndpointsExtensions.Log.SignInFailed(logger, user.Id);
             return Error(AuthErrorCodes.InvalidCredentials, InvalidCredentials, StatusCodes.Status401Unauthorized);
@@ -157,15 +183,7 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
         var token = jwt.Build(user, await users.GetRolesAsync(user));
         var refreshToken = await refreshTokens.IssueAsync(user.Id, http.RequestAborted);
         await db.SaveChangesAsync(http.RequestAborted);
-        return await TokensAsync(http, user, token, refreshToken);
-    }
-
-    // An app that opted in to sign-up also tells the client whether the email is confirmed and which documents to accept again.
-    private static async Task<IResult> TokensAsync(HttpContext http, TUser user, string token, string refreshToken)
-    {
-        if (http.RequestServices.GetService<IPendingConsentReader>() is not { } reader)
-            return TypedResults.Ok(new TokenResponse(token, refreshToken));
-        return TypedResults.Ok(new SignUpTokenResponse(token, refreshToken, user.EmailConfirmed, await reader.GetPendingAsync(user.Id, http.RequestAborted)));
+        return await AuthResults.TokensAsync(http, user, token, refreshToken);
     }
 
     public async Task<IResult> RefreshAsync(RefreshTokenRequest request, HttpContext http)
@@ -189,18 +207,38 @@ internal sealed class AuthHandlers<TUser, TContext>(AppKitAuthEndpointOptions<TU
             return Error(AuthErrorCodes.InvalidRefreshToken, "Invalid or expired refresh token", StatusCodes.Status401Unauthorized);
         }
 
-        return await TokensAsync(http, user, jwt.Build(user, await users.GetRolesAsync(user)), rotation.RefreshToken!);
+        return await AuthResults.TokensAsync(http, user, jwt.Build(user, await users.GetRolesAsync(user)), rotation.RefreshToken!);
     }
 
-    public static async Task<IResult> LogoutAsync(LogoutRequest request, HttpContext http)
+    public async Task<IResult> LogoutAsync(LogoutRequest request, HttpContext http)
     {
-        var refreshTokens = Get<IRefreshTokenService>(http);
+        var (refreshTokens, db) = (Get<IRefreshTokenService>(http), Get<TContext>(http));
         if (Validate(("RefreshToken", request.RefreshToken, false)) is { } invalid)
             return invalid;
 
+        var hashed = VerificationCodes.Hash(request.RefreshToken!);
+        var userId = await db.RefreshTokens.Where(t => t.Token == hashed && t.Revoked == null)
+            .Select(t => t.UserId).FirstOrDefaultAsync(http.RequestAborted);
         // The response is the same whether or not the token was live, so it reveals nothing.
-        await refreshTokens.RevokeAsync(request.RefreshToken!, http.RequestAborted);
+        if (await refreshTokens.RevokeAsync(request.RefreshToken!, http.RequestAborted) && userId is not null)
+            await RunSignedOutHandlersAsync(http, userId);
         return TypedResults.NoContent();
+    }
+
+    // The token is already gone, so a failing handler must not turn the sign-out into an error.
+    private async Task RunSignedOutHandlersAsync(HttpContext http, string userId)
+    {
+        foreach (var handler in http.RequestServices.GetServices<ISignedOutHandler>())
+        {
+            try
+            {
+                await handler.OnSignedOutAsync(userId, http.RequestAborted);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                AuthEndpointsExtensions.Log.SignedOutHandlerFailed(logger, e, userId);
+            }
+        }
     }
 
     public async Task<IResult> RequestResetAsync(PasswordResetRequest request, HttpContext http)
