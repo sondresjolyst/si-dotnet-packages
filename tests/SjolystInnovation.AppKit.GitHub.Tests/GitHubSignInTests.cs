@@ -23,6 +23,8 @@ public class GitHubTestUser : IdentityUser, IPasswordResetUser
     public string? PasswordResetCodeHash { get; set; }
     public DateTime? PasswordResetCodeExpiration { get; set; }
     public int PasswordResetAttempts { get; set; }
+
+    public string? GitHubLogin { get; set; }
 }
 
 public class GitHubTestDbContext(DbContextOptions<GitHubTestDbContext> options)
@@ -123,7 +125,8 @@ public sealed class GitHubSignInTests : IAsyncDisposable
                     s.AddAppKitAuth<GitHubTestDbContext>(context.Configuration.GetSection("Jwt"));
                     s.AddSingleton<IAuthEmails<GitHubTestUser>>(new NoEmails());
                     s.AddSingleton<TimeProvider>(_time);
-                    s.AddAppKitGitHubSignIn(context.Configuration.GetSection("GitHub"), g => new GitHubTestUser());
+                    s.AddAppKitGitHubSignIn(context.Configuration.GetSection("GitHub"), g => new GitHubTestUser { GitHubLogin = g.Login },
+                        (u, g) => u.GitHubLogin = g.Login);
                     s.AddHttpClient<GitHubOAuthClient>().ConfigurePrimaryHttpMessageHandler(() => _github);
                     s.AddRouting();
                 })
@@ -250,6 +253,19 @@ public sealed class GitHubSignInTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(before, await WithScopeAsync(async u => (await u.FindByEmailAsync("pw@example.com"))!.ConcurrencyStamp));
+    }
+
+    [Fact]
+    public async Task Every_sign_in_updates_the_user_from_the_github_profile()
+    {
+        await StartAsync(42);
+        Assert.Equal(HttpStatusCode.OK, (await SignInAsync()).StatusCode);
+        _github.UserBody = """{"id":42,"login":"octo-renamed","name":"Octo Cat"}""";
+
+        Assert.Equal(HttpStatusCode.OK, (await SignInAsync()).StatusCode);
+
+        var user = await WithScopeAsync(u => u.FindByLoginAsync("GitHub", "42"));
+        Assert.Equal("octo-renamed", user!.GitHubLogin);
     }
 
     [Fact]

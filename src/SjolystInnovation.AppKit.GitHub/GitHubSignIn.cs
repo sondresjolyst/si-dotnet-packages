@@ -41,11 +41,11 @@ public static class GitHubSignIn
     public const string ProtectorPurpose = "SjolystInnovation.AppKit.GitHub.Tokens";
 }
 
-/// <summary>The GitHub user who signed in, as <c>newUser</c> gets it when an account is created.</summary>
+/// <summary>The GitHub user who signed in, as <c>newUser</c> and <c>updateUser</c> get it.</summary>
 /// <param name="Id">The GitHub user ID.</param>
 /// <param name="Login">The GitHub user name.</param>
 /// <param name="Name">The display name, or null when the profile has none.</param>
-/// <param name="Email">The primary verified email address.</param>
+/// <param name="Email">The primary verified email address when the account is created. On later sign-ins it is the email of the account.</param>
 public sealed record GitHubUser(long Id, string Login, string? Name, string Email);
 
 internal sealed class GitHubSignInProvider<TUser>(
@@ -54,6 +54,7 @@ internal sealed class GitHubSignInProvider<TUser>(
     IDataProtectionProvider dataProtection,
     IOptions<GitHubSignInOptions> options,
     Func<GitHubUser, TUser> newUser,
+    Action<TUser, GitHubUser>? updateUser,
     TimeProvider time) : IAppKitExternalSignIn<TUser>
     where TUser : IdentityUser
 {
@@ -74,6 +75,7 @@ internal sealed class GitHubSignInProvider<TUser>(
 
         var key = profile.Id.ToString(CultureInfo.InvariantCulture);
         var user = await users.FindByLoginAsync(GitHubSignIn.LoginProvider, key);
+        GitHubUser gitHubUser;
         if (user is null)
         {
             // The public profile email is not used. Only the primary verified address sets a confirmed email.
@@ -83,7 +85,8 @@ internal sealed class GitHubSignInProvider<TUser>(
             if (await users.FindByEmailAsync(email) is not null)
                 return Fail(AuthErrorCodes.EmailTaken, StatusCodes.Status409Conflict);
 
-            user = newUser(new GitHubUser(profile.Id, profile.Login, profile.Name, email));
+            gitHubUser = new GitHubUser(profile.Id, profile.Login, profile.Name, email);
+            user = newUser(gitHubUser);
             user.UserName = email;
             user.Email = email;
             user.EmailConfirmed = true;
@@ -102,10 +105,21 @@ internal sealed class GitHubSignInProvider<TUser>(
                 return Fail(AuthErrorCodes.ExternalSignInFailed, StatusCodes.Status400BadRequest);
             }
         }
+        else
+        {
+            // A returning user keeps the email of the account. GitHub is not asked for it again.
+            gitHubUser = new GitHubUser(profile.Id, profile.Login, profile.Name, user.Email ?? string.Empty);
+        }
 
-        // The tokens are stored only once the endpoint has checked the user.
+        // The profile and the tokens are stored only once the endpoint has checked the user.
         return ExternalSignInResult<TUser>.Success(user, async (signedIn, _) =>
         {
+            if (updateUser is not null)
+            {
+                updateUser(signedIn, gitHubUser);
+                if (!(await users.UpdateAsync(signedIn)).Succeeded)
+                    throw new InvalidOperationException("The user could not be updated from the GitHub profile.");
+            }
             if (!await StoreTokensAsync(signedIn, tokens))
                 throw new InvalidOperationException("The GitHub tokens could not be stored.");
         });

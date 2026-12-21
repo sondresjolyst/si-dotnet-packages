@@ -41,6 +41,9 @@ app.MapAppKitAuth<AppUser, AppDbContext>()
 The endpoint is `POST /api/auth/external/github` with the body `{ code, codeVerifier, redirectUri }`. It
 answers `{ token, refreshToken }` like the login endpoint.
 
+When people sign in to your app only with GitHub, map the auth endpoints with `o => o.PasswordSignIn = false`.
+The password endpoints are then left out, and the app needs no `IAuthEmails<TUser>`.
+
 ```json
 "GitHub": {
   "ClientId": "Iv23li...",
@@ -70,6 +73,18 @@ names the setting by its full path.
    ignored. The email is marked confirmed. `newUser` makes the user object, and the package sets the user name and email.
 4. The endpoint checks the user. Only when the user may sign in are the access token and the refresh token
    stored encrypted, with their expiry times. This happens on every sign-in.
+
+`newUser` runs only when the account is created, so a field it sets from GitHub goes stale when the person
+renames the GitHub account. Pass `updateUser` to refresh such fields. It runs on every sign-in that passes
+the checks in step 4, the first one included, and the package saves the user after it. On a later sign-in
+the `Email` it gets is the email of the account, because GitHub is not asked for it again.
+
+```csharp
+builder.Services.AddAppKitGitHubSignIn(
+    builder.Configuration.GetSection("GitHub"),
+    github => new AppUser { GitHubLogin = github.Login },
+    (user, github) => user.GitHubLogin = github.Login);
+```
 
 An existing account with the same email is never linked. The person gets `emailTaken` and must sign in the
 old way.
@@ -145,6 +160,7 @@ Set `TokenMaxAge` to make the tokens live only for a while after the person sign
 GitHub. A sign-in without a stored `signed_in_at` counts as expired when the setting is on.
 
 Signing out with the `logout` endpoint removes every stored GitHub token of the user, so GitHub access ends
-on every device of that user. A session that just expires does not sign out, so set `TokenMaxAge` to end the
+on every device of that user. A user without stored GitHub tokens, such as one who signs in with a password,
+is not written to. A session that just expires does not sign out, so set `TokenMaxAge` to end the
 GitHub access of those sessions too. `RemoveTokensAsync(user.Id, cancellationToken)` removes the tokens when
 your app ends the access another way.
