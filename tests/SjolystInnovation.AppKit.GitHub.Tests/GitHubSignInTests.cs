@@ -234,6 +234,25 @@ public sealed class GitHubSignInTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Logout_of_a_password_only_user_writes_nothing()
+    {
+        await StartAsync(42);
+        await WithScopeAsync(async users =>
+        {
+            var user = new GitHubTestUser { UserName = "pw@example.com", Email = "pw@example.com" };
+            Assert.True((await users.CreateAsync(user, "Password1")).Succeeded);
+            return user.Id;
+        });
+        var login = JsonElement.Parse(await (await _client.PostAsJsonAsync("/api/auth/login", new { email = "pw@example.com", password = "Password1" })).Content.ReadAsStringAsync());
+        var before = await WithScopeAsync(async u => (await u.FindByEmailAsync("pw@example.com"))!.ConcurrencyStamp);
+
+        var response = await _client.PostAsJsonAsync("/api/auth/logout", new { refreshToken = login.GetProperty("refreshToken").GetString() });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(before, await WithScopeAsync(async u => (await u.FindByEmailAsync("pw@example.com"))!.ConcurrencyStamp));
+    }
+
+    [Fact]
     public async Task Locked_user_gets_no_new_github_tokens()
     {
         await StartAsync(42);

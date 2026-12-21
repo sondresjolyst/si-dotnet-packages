@@ -26,7 +26,7 @@ public interface IGitHubUserTokens
     Task<string?> GetAccessTokenAsync(string userId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Removes every stored GitHub token of the user. The sign-out endpoint of SjolystInnovation.AppKit.Auth already
+    /// Removes every stored GitHub token of the user. A user without stored tokens is left as it is. The sign-out endpoint of SjolystInnovation.AppKit.Auth already
     /// calls it, so call it yourself only when your app ends the user's GitHub access another way.
     /// </summary>
     /// <param name="userId">The ID of the app's user, not the GitHub user ID.</param>
@@ -74,7 +74,8 @@ internal sealed partial class GitHubUserTokens<TUser>(
         try
         {
             var user = await users.FindByIdAsync(userId);
-            if (user is null)
+            // A user without stored tokens, such as one who signs in with a password, has nothing to check or remove.
+            if (user is null || (await StoredNamesAsync(users, user)).Count == 0)
                 return null;
             if (!await IsAllowedAsync(user))
             {
@@ -185,10 +186,14 @@ internal sealed partial class GitHubUserTokens<TUser>(
         return expires is not null && expires.Value - now >= MinimumLifetime;
     }
 
+    // Each removal saves the user row, so only the tokens that are stored are removed.
     private async Task RemoveAllAsync(UserManager<TUser> manager, TUser user, TokenRemovalReason reason)
     {
+        var stored = await StoredNamesAsync(manager, user);
+        if (stored.Count == 0)
+            return;
         var removed = true;
-        foreach (var name in GitHubSignIn.AllTokenNames)
+        foreach (var name in stored)
         {
             var result = await manager.RemoveAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name);
             if (!result.Succeeded)
@@ -199,6 +204,17 @@ internal sealed partial class GitHubUserTokens<TUser>(
         }
         if (removed)
             Log.Removed(logger, user.Id, reason);
+    }
+
+    private static async Task<List<string>> StoredNamesAsync(UserManager<TUser> manager, TUser user)
+    {
+        var stored = new List<string>();
+        foreach (var name in GitHubSignIn.AllTokenNames)
+        {
+            if (!string.IsNullOrEmpty(await manager.GetAuthenticationTokenAsync(user, GitHubSignIn.LoginProvider, name)))
+                stored.Add(name);
+        }
+        return stored;
     }
 
     private async Task<string?> ReadAsync(UserManager<TUser> manager, TUser user, string name)

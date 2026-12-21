@@ -333,6 +333,28 @@ public sealed class GitHubUserTokensTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task User_without_github_tokens_gets_null_and_nothing_is_written()
+    {
+        await StartAsync(Now.AddHours(1));
+        string id, before;
+        using (var scope = _services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
+            var user = new GitHubTestUser { UserName = "pw@example.com", Email = "pw@example.com" };
+            Assert.True((await users.CreateAsync(user)).Succeeded);
+            (id, before) = (user.Id, user.ConcurrencyStamp!);
+        }
+
+        Assert.Null(await GetAsync(id));
+
+        using (var scope = _services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<GitHubTestUser>>();
+            Assert.Equal(before, (await users.FindByIdAsync(id))!.ConcurrencyStamp);
+        }
+    }
+
+    [Fact]
     public async Task Unknown_user_returns_null()
     {
         await StartAsync(Now.AddHours(1));
