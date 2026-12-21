@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.2.1...SjolystInnovation.AppKit.Auth-v2.3.0) (2026-12-21)
+
+
+### Features
+
+* **auth:** add external sign-in with a github provider ([#204](https://github.com/sondresjolyst/si-dotnet-packages/issues/204)) ([7818558](https://github.com/sondresjolyst/si-dotnet-packages/commit/7818558a256456e136e8213e7fdab2e1d40469af))
+
 ## [2.2.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.2.0...SjolystInnovation.AppKit.Auth-v2.2.1) (2026-12-13)
 
 
