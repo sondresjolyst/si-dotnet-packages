@@ -91,6 +91,7 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         ["GitHub:ApiUrl"] = "https://api.github.test",
         ["GitHub:WebUrl"] = "https://github.test",
     };
+    private Action<GitHubTestUser, GitHubUser>? _updateUser = (u, g) => u.GitHubLogin = g.Login;
     private IHost? _host;
     private HttpClient _client = default!;
 
@@ -126,7 +127,7 @@ public sealed class GitHubSignInTests : IAsyncDisposable
                     s.AddSingleton<IAuthEmails<GitHubTestUser>>(new NoEmails());
                     s.AddSingleton<TimeProvider>(_time);
                     s.AddAppKitGitHubSignIn(context.Configuration.GetSection("GitHub"), g => new GitHubTestUser { GitHubLogin = g.Login },
-                        (u, g) => u.GitHubLogin = g.Login);
+                        _updateUser);
                     s.AddHttpClient<GitHubOAuthClient>().ConfigurePrimaryHttpMessageHandler(() => _github);
                     s.AddRouting();
                 })
@@ -287,6 +288,40 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         Assert.Equal("lockedOut", await ErrorCodeAsync(response));
         Assert.Equal("ghu_first", Unprotect((await TokenAsync("access_token"))!));
         Assert.Equal("ghr_first", Unprotect((await TokenAsync("refresh_token"))!));
+        _github.UserBody = """{"id":42,"login":"octo-renamed","name":"Octo Cat"}""";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SignInAsync()).StatusCode);
+        var stored = await WithScopeAsync(u => u.FindByLoginAsync("GitHub", "42"));
+        Assert.Equal("octo", stored!.GitHubLogin);
+    }
+
+    [Fact]
+    public async Task Failed_profile_update_gives_400_and_no_tokens()
+    {
+        _updateUser = (_, _) => throw new InvalidOperationException("The profile could not be applied.");
+        await StartAsync(42);
+
+        var response = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", await ErrorCodeAsync(response));
+        using var scope = _host!.Services.CreateScope();
+        Assert.Equal(0, await scope.ServiceProvider.GetRequiredService<GitHubTestDbContext>().RefreshTokens.CountAsync());
+        Assert.Null(await TokenAsync("access_token"));
+        Assert.Null(await TokenAsync("refresh_token"));
+    }
+
+    [Fact]
+    public async Task Sign_in_works_without_update_user()
+    {
+        _updateUser = null;
+        await StartAsync(42);
+
+        var response = await SignInAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var user = await WithScopeAsync(u => u.FindByLoginAsync("GitHub", "42"));
+        Assert.Equal("octo", user!.GitHubLogin);
+        Assert.Equal("ghu_first", Unprotect((await TokenAsync("access_token"))!));
     }
 
     [Fact]
