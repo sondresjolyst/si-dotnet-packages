@@ -215,7 +215,7 @@ All endpoints are anonymous `POST` requests under the prefix, which defaults to 
 | --- | --- | --- |
 | `login` | `email`, `password` | Answers `200 { token, refreshToken }`. A wrong password counts toward the lockout. An app that opted in to sign-up adds `emailVerified` and `pendingConsents`. |
 | `refresh-token` | `token`, `refreshToken` | Answers `200 { token, refreshToken }`. A used token ends every session. It adds the same two for an opted-in app. |
-| `logout` | `refreshToken` | Answers `204`, whether or not the token was live. For a live token it runs every `ISignedOutHandler`. |
+| `logout` | `refreshToken` | Answers `204`, whether or not the token was live. For a token that was not yet revoked it runs every `ISignedOutHandler`. |
 | `request-password-reset` | `email` | Answers `200`, whether or not the address has an account. Emails a code to one that does, unless the last code is newer than `ResetCodeCooldown` or has used up its attempts. |
 | `reset-password` | `email`, `code`, `newPassword` | Answers `200`, and every session ends. Answers `429` after 5 wrong codes. In an opted-in app a right code also confirms the email. |
 
@@ -227,7 +227,7 @@ user, the endpoints treat the user like an unknown one.
 The endpoints log user IDs, never email addresses.
 
 Register an `ISignedOutHandler` to clean up when a user signs out, for example to remove tokens from an
-outside provider. `logout` runs every handler with the user ID, but only when the refresh token was live. A
+outside provider. `logout` runs every handler with the user ID, but only when the refresh token was not yet revoked. A
 handler that throws is logged, and `logout` still answers `204`. A session that ends because its refresh
 token expires runs no handler.
 

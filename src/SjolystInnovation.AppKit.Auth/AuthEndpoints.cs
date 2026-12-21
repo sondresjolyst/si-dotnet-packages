@@ -25,7 +25,7 @@ public interface IAuthEmails<in TUser>
 }
 
 /// <summary>
-/// Runs when a user signs out with a refresh token that was still live. Register one to clean up what belongs to the
+/// Runs when a user signs out with a refresh token that was not yet revoked. Register one to clean up what belongs to the
 /// session, such as tokens from an outside provider. A handler that throws is logged and the sign-out still succeeds.
 /// </summary>
 public interface ISignedOutHandler
