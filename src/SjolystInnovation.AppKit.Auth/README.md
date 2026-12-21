@@ -238,6 +238,7 @@ builder.Services.AddScoped<ISignedOutHandler, RemoveProviderTokens>();
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `IsActive` | Every user is active | A check for whether a user may sign in, refresh tokens, and reset their password. |
+| `PasswordSignIn` | `true` | When `false`, `login`, `request-password-reset`, and `reset-password` are not mapped, and the app needs no `IAuthEmails<TUser>`. `refresh-token` and `logout` stay. |
 
 ## External sign-in
 

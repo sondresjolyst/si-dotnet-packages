@@ -53,6 +53,14 @@ public sealed class AppKitAuthEndpointOptions<TUser>
     /// set, every user is active.
     /// </summary>
     public Func<TUser, bool>? IsActive { get; set; }
+
+    /// <summary>
+    /// Whether people sign in with a password. When false, <c>login</c>, <c>request-password-reset</c>, and
+    /// <c>reset-password</c> are not mapped and the app needs no <see cref="IAuthEmails{TUser}"/>. Use it for an app
+    /// where people sign in only through external providers. <c>refresh-token</c> and <c>logout</c> are always
+    /// mapped. The default is true.
+    /// </summary>
+    public bool PasswordSignIn { get; set; } = true;
 }
 
 /// <summary>Maps the auth endpoints.</summary>
@@ -65,7 +73,8 @@ public static partial class AuthEndpointsExtensions
     /// <c>login</c> and <c>refresh-token</c> also hold <c>emailVerified</c> and <c>pendingConsents</c>, a list of
     /// <c>document</c> and <c>version</c>. Other apps get <c>token</c> and <c>refreshToken</c> only. They need
     /// Identity with a <see cref="SignInManager{TUser}"/>, <see cref="AuthServiceCollectionExtensions.AddAppKitAuth{TContext}"/>,
-    /// and an <see cref="IAuthEmails{TUser}"/>. An error returns a <c>message</c> and a <c>code</c>. A
+    /// and an <see cref="IAuthEmails{TUser}"/> unless <see cref="AppKitAuthEndpointOptions{TUser}.PasswordSignIn"/> is false,
+    /// which leaves out <c>login</c>, <c>request-password-reset</c>, and <c>reset-password</c>. An error returns a <c>message</c> and a <c>code</c>. A
     /// missing or malformed field, or a password Identity rejects, returns a validation problem with a
     /// code for each field error. A reset whose result cannot be saved answers 409 <c>tryAgain</c>. When the app called <see cref="SelfRegistrationServiceCollectionExtensions.AddAppKitSelfRegistration{TUser, TContext}"/>, a right reset code on an account with an unconfirmed email also confirms the email and runs the <see cref="IEmailVerifiedHandler{TUser}"/> handlers, and the access tokens issued before the reset stop working at once. <see cref="AuthErrorCodes"/> lists the codes.
     /// </summary>
@@ -82,11 +91,14 @@ public static partial class AuthEndpointsExtensions
 
         // The external sign-in endpoint on this group reads the options from the metadata when it gets none of its own.
         var group = endpoints.MapGroup(prefix).AllowAnonymous().WithMetadata(options);
-        group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
         group.MapPost("refresh-token", (RefreshTokenRequest request, HttpContext http) => handlers.RefreshAsync(request, http));
         group.MapPost("logout", (LogoutRequest request, HttpContext http) => handlers.LogoutAsync(request, http));
-        group.MapPost("request-password-reset", (PasswordResetRequest request, HttpContext http) => handlers.RequestResetAsync(request, http));
-        group.MapPost("reset-password", (ResetPasswordRequest request, HttpContext http) => handlers.ResetAsync(request, http));
+        if (options.PasswordSignIn)
+        {
+            group.MapPost("login", (LoginRequest request, HttpContext http) => handlers.LoginAsync(request, http));
+            group.MapPost("request-password-reset", (PasswordResetRequest request, HttpContext http) => handlers.RequestResetAsync(request, http));
+            group.MapPost("reset-password", (ResetPasswordRequest request, HttpContext http) => handlers.ResetAsync(request, http));
+        }
         return group;
     }
 

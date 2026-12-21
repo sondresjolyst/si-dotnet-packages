@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -267,6 +268,30 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(fields.Split(','), await ErrorFieldsAsync(response));
+    }
+
+    [Fact]
+    public async Task Without_password_sign_in_only_refresh_and_logout_are_mapped_and_no_emails_are_needed()
+    {
+        await StartAsync(o => o.PasswordSignIn = false, services: s => s.RemoveAll<IAuthEmails<IdentityTestUser>>());
+        await UserAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("login", new { email = "u1@example.invalid", password = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("reset-password", new { email = "u1@example.invalid", code = "123456", newPassword = "Password2" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync("refresh-token", new { token = "not-a-jwt", refreshToken = "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Password_sign_in_is_mapped_by_default()
+    {
+        await StartAsync();
+        await UserAsync();
+
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("login", new { email = "u1@example.invalid", password = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
+        Assert.Single(_emails.Sent);
     }
 
     [Fact]
