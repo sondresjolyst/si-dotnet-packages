@@ -2,7 +2,7 @@
   <PropertyGroup>
     <PackageId>SjolystInnovation.AppKit.GitHub</PackageId>
     <!-- x-release-please-start-version -->
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <!-- x-release-please-end -->
     <Description>Sign in with GitHub for ASP.NET Core Identity apps, through a GitHub App, with an allowlist of GitHub user IDs and the GitHub tokens stored encrypted.</Description>
     <PackageTags>github;oauth;pkce;identity;sign-in</PackageTags>
