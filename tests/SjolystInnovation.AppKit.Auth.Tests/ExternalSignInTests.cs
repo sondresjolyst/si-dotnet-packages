@@ -32,12 +32,17 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         public bool CompleteCancels { get; set; }
 
+        /// <summary>When set, runs before the answer, so a test can make the exchange throw or wait.</summary>
+        public Func<CancellationToken, Task>? Before { get; set; }
+
         // A success gets a completion that records the user, or throws when CompleteFails or CompleteCancels is set.
-        public Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
+        public async Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
         {
             Received = request;
+            if (Before is { } before)
+                await before(cancellationToken);
             var answer = Answer(request);
-            return Task.FromResult(answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer);
+            return answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer;
         }
 
         private Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
@@ -229,6 +234,46 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    public static TheoryData<string> ProviderExceptions => ["throws", "times out"];
+
+    [Theory]
+    [MemberData(nameof(ProviderExceptions))]
+    public async Task A_provider_that_throws_answers_400_externalSignInFailed(string kind)
+    {
+        await StartAsync();
+        _provider.Before = _ => kind == "throws"
+            ? throw new HttpRequestException("The provider is down.")
+            : throw new TaskCanceledException("The provider timed out.");
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Null(await _served.Task);
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_provider_cancelled_with_the_request_is_let_through()
+    {
+        await StartAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _provider.Before = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var cancellation = new CancellationTokenSource();
+
+        var post = _client.PostAsJsonAsync("/api/auth/external/github", ValidBody, cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => post);
+        Assert.IsAssignableFrom<OperationCanceledException>(await _served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(0, RefreshTokenCount());
     }
 

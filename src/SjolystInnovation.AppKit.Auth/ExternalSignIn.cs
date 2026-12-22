@@ -112,7 +112,8 @@ public static partial class ExternalSignInEndpointsExtensions
     /// returns. The body is <c>code</c>, <c>codeVerifier</c>, and <c>redirectUri</c>. The endpoint finds the registered
     /// <see cref="IAppKitExternalSignIn{TUser}"/> for the provider and answers <c>200 { token, refreshToken }</c> for a user
     /// who may sign in. A provider that is not registered answers 404 <c>unknownProvider</c>, a missing <c>code</c> or
-    /// <c>redirectUri</c> answers a validation problem, and a refusal from the provider answers its code and status. A user
+    /// <c>redirectUri</c> answers a validation problem, and a refusal from the provider answers its code and status. A
+    /// provider that throws answers 400 <c>externalSignInFailed</c>, unless the request was aborted. A user
     /// that <see cref="AppKitAuthEndpointOptions{TUser}.IsActive"/> refuses answers 403 <c>inactiveAccount</c>. A locked
     /// user answers 401 <c>lockedOut</c>, and a user that <see cref="SignInManager{TUser}.CanSignInAsync"/> refuses, for
     /// example one with an unconfirmed email when the app requires a confirmed one, answers 403 <c>inactiveAccount</c>.
@@ -157,7 +158,16 @@ public static partial class ExternalSignInEndpointsExtensions
         if (errors.Any)
             return errors.ToResult();
 
-        var result = await handler.SignInAsync(new ExternalSignInRequest(body.Code!, body.CodeVerifier, body.RedirectUri!), http.RequestAborted);
+        ExternalSignInResult<TUser> result;
+        try
+        {
+            result = await handler.SignInAsync(new ExternalSignInRequest(body.Code!, body.CodeVerifier, body.RedirectUri!), http.RequestAborted);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
+        {
+            Log.ProviderThrew(logger, handler.Provider, e.GetType().Name);
+            return AuthResults.Error(AuthErrorCodes.ExternalSignInFailed, "Sign-in with the provider failed.", StatusCodes.Status400BadRequest);
+        }
         if (result.User is not { } user)
         {
             var code = result.ErrorCode ?? AuthErrorCodes.ExternalSignInFailed;
@@ -204,6 +214,9 @@ public static partial class ExternalSignInEndpointsExtensions
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Sign-in with {Provider} refused: {Code}.")]
         public static partial void ProviderRefused(ILogger logger, string provider, string code);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Sign-in with {Provider} failed: the provider threw {ExceptionType}.")]
+        public static partial void ProviderThrew(ILogger logger, string provider, string exceptionType);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Sign-in with {Provider} refused for inactive user {UserId}.")]
         public static partial void Inactive(ILogger logger, string userId, string provider);
