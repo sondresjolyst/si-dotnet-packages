@@ -34,6 +34,9 @@ internal sealed class FakeExternalProvider(string provider = "test", string disp
     /// <summary>When set, every exchange throws, as a provider whose token request fails might.</summary>
     public bool SignInThrows { get; set; }
 
+    /// <summary>When set, every exchange throws a timeout, as an HttpClient does, without the request being aborted.</summary>
+    public bool SignInTimesOut { get; set; }
+
     public Uri AuthorizeEndpoint => new($"https://provider.example/{provider}/authorize");
 
     public Uri Build(ExternalAuthorizeRequest request)
@@ -45,6 +48,11 @@ internal sealed class FakeExternalProvider(string provider = "test", string disp
     public Task<ExternalSignInResult<McpTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
     {
         Exchanges.Enqueue(request);
+        if (SignInTimesOut)
+        {
+            throw new TaskCanceledException("The provider timed out.");
+        }
+
         if (SignInThrows)
         {
             throw new HttpRequestException("The provider is down.");

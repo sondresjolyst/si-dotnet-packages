@@ -327,7 +327,7 @@ public sealed partial class ExternalSignInTests
         Assert.False(SetsFlowCookie(response));
     }
 
-    public static TheoryData<string> ProviderFailures => ["refusal", "throws"];
+    public static TheoryData<string> ProviderFailures => ["refusal", "throws", "times out"];
 
     [Theory]
     [MemberData(nameof(ProviderFailures))]
@@ -337,6 +337,10 @@ public sealed partial class ExternalSignInTests
         if (kind == "refusal")
         {
             setup.Provider.Refusal = (AuthErrorCodes.ExternalSignInFailed, StatusCodes.Status400BadRequest);
+        }
+        else if (kind == "times out")
+        {
+            setup.Provider.SignInTimesOut = true;
         }
         else
         {

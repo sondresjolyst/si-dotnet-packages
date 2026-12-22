@@ -348,7 +348,7 @@ internal sealed partial class McpInteraction<TUser>(
         {
             result = await handler.SignInAsync(request, http.RequestAborted).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
         {
             // The callback answers with the login page, so the state cookie it removes stays removed.
             if (logger.IsEnabled(LogLevel.Warning))
