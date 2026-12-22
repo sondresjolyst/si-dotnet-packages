@@ -27,24 +27,25 @@ public sealed class AppKitMcpConnectionOptions
 /// <summary>The MCP server's address and name, as <c>GET {prefix}/server</c> returns them.</summary>
 internal sealed record McpServerAddress(string ResourceUrl, string Name);
 
-/// <summary>One connected client, as the connections API lists it.</summary>
-internal sealed record McpConnection(string Id, string? ClientName, string? ClientHost, DateTimeOffset? CreatedAt, DateTimeOffset? LastUsedAt);
+/// <summary>One connected client and the scopes the user granted it, as the connections API lists it.</summary>
+internal sealed record McpConnection(
+    string Id, string? ClientName, string? ClientHost, DateTimeOffset? CreatedAt, DateTimeOffset? LastUsedAt, IReadOnlyList<string> Scopes);
 
 /// <summary>Maps the API where a user sees and removes the clients connected to their account.</summary>
 public static class McpConnectionEndpoints
 {
     /// <summary>
     /// Maps <c>GET</c> <paramref name="prefix"/>, which lists the caller's own valid connections as
-    /// <c>[{ id, clientName, clientHost, createdAt, lastUsedAt }]</c>, newest first, and <c>DELETE</c>
+    /// <c>[{ id, clientName, clientHost, createdAt, lastUsedAt, scopes }]</c>, newest first, and <c>DELETE</c>
     /// <paramref name="prefix"/><c>/{id}</c>, which revokes one of the caller's connections and all its tokens (204).
     /// An unknown id, a revoked connection and another user's connection all give 404. When the revoke cannot be saved
     /// because the connection changed at the same time, even after one retry, the answer is 409 and the client may
-    /// try again. <c>clientHost</c> is the host
-    /// of the client's metadata document URL, <c>clientName</c> its name and <c>lastUsedAt</c> when its newest token
-    /// was issued. <c>GET</c> <paramref name="prefix"/><c>/server</c> returns <c>{ resourceUrl, name }</c>: the
-    /// <see cref="AppKitMcpOptions.ResourceUrl"/> a user adds to an AI client, and the site name. The endpoints require
-    /// <see cref="AppKitMcpConnectionOptions.Policy"/> with <see cref="AppKitMcpConnectionOptions.AuthenticationScheme"/>.
-    /// Returns the group for more conventions.
+    /// try again. <c>clientHost</c> is the host of the client's metadata document URL, <c>clientName</c> its name,
+    /// <c>lastUsedAt</c> when its newest token was issued and <c>scopes</c> the scopes the user granted, sorted. A
+    /// client approved with two different scope sets has two connections. <c>GET</c> <paramref name="prefix"/><c>/server</c>
+    /// returns <c>{ resourceUrl, name }</c>: the <see cref="AppKitMcpOptions.ResourceUrl"/> a user adds to an AI client,
+    /// and the site name. The endpoints require <see cref="AppKitMcpConnectionOptions.Policy"/> with
+    /// <see cref="AppKitMcpConnectionOptions.AuthenticationScheme"/>. Returns the group for more conventions.
     /// </summary>
     public static RouteGroupBuilder MapAppKitMcpConnections(
         this IEndpointRouteBuilder endpoints,
@@ -116,8 +117,14 @@ public static class McpConnectionEndpoints
                 }
             }
 
+            var scopes = await authorizations.GetScopesAsync(authorization, ct).ConfigureAwait(false);
             connections.Add(new McpConnection(
-                id, clientName, clientHost, await authorizations.GetCreationDateAsync(authorization, ct).ConfigureAwait(false), lastUsed));
+                id,
+                clientName,
+                clientHost,
+                await authorizations.GetCreationDateAsync(authorization, ct).ConfigureAwait(false),
+                lastUsed,
+                [.. scopes.Order(StringComparer.Ordinal)]));
         }
 
         return Results.Ok(connections.OrderByDescending(c => c.CreatedAt).ToList());

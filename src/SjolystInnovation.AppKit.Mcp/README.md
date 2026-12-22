@@ -74,7 +74,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 `MapAppKitMcpOAuth` maps the authorize endpoint and two server-rendered pages:
 
 - `LoginPath` (default `/oauth/login`): the user signs in with email and password, or with a provider in `ExternalProviders`. Identity's lockout rules apply. Only a user with `RequiredRole` may go on, unless `AllowAnyActiveUser` is set. With `PasswordSignIn` off, the page has no form and the POST is not mapped.
-- `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels.
+- `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels. Each approval belongs to one connection per client and scope set. Approving the same scopes again keeps the existing connection. Approving other scopes, such as only `content:read` after `content:read content:write`, adds a separate connection, and each can be removed on its own.
 
 An app without roles sets `AllowAnyActiveUser` in code and passes an `isActive` to `AddAppKitMcp`. That check then decides alone who may connect, here and on every later check.
 
@@ -271,8 +271,8 @@ A tool the token may not use is left out of the tool list and refused when calle
 
 `MapAppKitMcpConnections(prefix = "/api/mcp/connections", configure)` lets a signed-in user see and remove the clients connected to their own account, and find the MCP address.
 
-- `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null.
-- `DELETE {id}` revokes the connection and all its tokens and answers 204. The client's next MCP request gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
+- `GET` returns `[{ id, clientName, clientHost, createdAt, lastUsedAt, scopes }]`, newest first. `clientHost` is the host of the client's metadata document URL, such as `claude.ai`. `lastUsedAt` is when the newest token for the connection was issued, or null. `scopes` holds the scopes the user granted, sorted, such as `["content:read", "content:write"]`. A client the user approved with two different scope sets shows as two connections.
+- `DELETE {id}` revokes the connection and all its tokens and answers 204. Other connections of the same client keep working. The client's next MCP request with a token of the revoked connection gets 401, and its refresh token is refused. Another user's connection, an unknown id and a revoked connection all give 404. If the connection changes at the same moment and the revoke cannot be saved, even after one retry, the answer is 409 and the client may try again.
 - `GET server` returns `{ resourceUrl, name }`: `ResourceUrl`, the address a user adds to an AI client, and `SiteName`, or the issuer's host when it is not set. An admin app can show these instead of deriving the address from its own API URL, which matters when the MCP endpoint is on another host.
 
 All three use the policy `Admin` and the scheme `Bearer` (AppKit's `AddAppKitJwtBearer`) by default. Change them with `o.Policy` and `o.AuthenticationScheme`. MCP access tokens are not accepted here.

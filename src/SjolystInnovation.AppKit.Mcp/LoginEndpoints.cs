@@ -444,14 +444,37 @@ internal sealed partial class McpInteraction<TUser>(
             .SetClaims(Claims.Role, [.. await users.GetRolesAsync(user).ConfigureAwait(false)]);
         identity.SetScopes(scopes);
 
-        // As in the OpenIddict samples: reuse a valid permanent authorization for these scopes, or create one.
-        // Tokens are tied to it, so revoking it ends the connection.
-        object? authorization = null;
-        await foreach (var existing in authorizations.FindAsync(userId, applicationId, Statuses.Valid, AuthorizationTypes.Permanent, scopes, ct)
+        // Each consented scope set is its own connection. A valid permanent authorization is reused only when its
+        // scopes are exactly these, otherwise a new one is created. Tokens are tied to it, so revoking it ends only
+        // that connection. An authorization without stored scopes reads as an empty set and is never reused, because a
+        // consent always includes content:read. When several match, the oldest is reused, with the id breaking a tie,
+        // and one without a creation date counts as newest.
+        // The list is read in full first, because the stores share one DbContext, which runs one query at a time.
+        var candidates = new List<object>();
+        await foreach (var existing in authorizations.FindAsync(userId, applicationId, Statuses.Valid, AuthorizationTypes.Permanent, scopes: null, ct)
             .ConfigureAwait(false))
         {
-            authorization = existing;
+            candidates.Add(existing);
         }
+
+        var matches = new List<(object Authorization, DateTimeOffset Created, string Id)>();
+        foreach (var candidate in candidates)
+        {
+            var granted = await authorizations.GetScopesAsync(candidate, ct).ConfigureAwait(false);
+            if (new HashSet<string>(granted, StringComparer.Ordinal).SetEquals(scopes))
+            {
+                matches.Add((
+                    candidate,
+                    await authorizations.GetCreationDateAsync(candidate, ct).ConfigureAwait(false) ?? DateTimeOffset.MaxValue,
+                    (await authorizations.GetIdAsync(candidate, ct).ConfigureAwait(false))!));
+            }
+        }
+
+        var authorization = matches
+            .OrderBy(m => m.Created)
+            .ThenBy(m => m.Id, StringComparer.Ordinal)
+            .Select(m => m.Authorization)
+            .FirstOrDefault();
 
         authorization ??= await authorizations.CreateAsync(identity, userId, applicationId!, AuthorizationTypes.Permanent, scopes, ct)
             .ConfigureAwait(false);
