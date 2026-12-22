@@ -5,7 +5,8 @@ using Microsoft.AspNetCore.Http;
 namespace SjolystInnovation.AppKit.Mcp;
 
 /// <summary>
-/// The text on the sign-in and consent pages in Norwegian or English, picked from Accept-Language. A key in
+/// The text on the sign-in and consent pages in Norwegian or English, from <see cref="AppKitMcpOptions.Language"/> or
+/// else Accept-Language. A key in
 /// <see cref="AppKitMcpOptions.TextOverrides"/> replaces a text in both languages, and <c>no.</c> or <c>en.</c>
 /// before the key replaces it in one language only.
 /// </summary>
@@ -128,13 +129,14 @@ internal sealed partial class McpTexts
             : _texts[key];
 
     /// <summary>
-    /// The texts for the request's language. <c>{site}</c> is <paramref name="siteName"/> and <c>{minutes}</c> is
-    /// Identity's lockout time rounded up to whole minutes, at least 1, so a short lockout never reads as 0 minutes.
+    /// The texts in <see cref="AppKitMcpOptions.Language"/>, or the request's language when it is null. <c>{site}</c>
+    /// is <paramref name="siteName"/> and <c>{minutes}</c> is Identity's lockout time rounded up to whole minutes, at
+    /// least 1, so a short lockout never reads as 0 minutes.
     /// </summary>
     public static McpTexts For(HttpContext http, AppKitMcpOptions options, string siteName, TimeSpan lockout)
     {
         var minutes = Math.Max(1, (long)Math.Ceiling(lockout.TotalMinutes));
-        return new(PickLanguage(http.Request), options.TextOverrides,
+        return new(options.Language ?? PickLanguage(http.Request), options.TextOverrides,
             [("site", siteName), ("minutes", minutes.ToString(System.Globalization.CultureInfo.InvariantCulture))],
             minutes);
     }

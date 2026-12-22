@@ -1,3 +1,9 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Mcp.Tests;
@@ -170,5 +176,66 @@ public class AppKitMcpOptionsTests
         Assert.Contains(prod, p => p.Contains("SigningCertificate"));
         Assert.Contains(prod, p => p.Contains("EncryptionCertificate"));
         Assert.Empty(AppKitMcpOptions.Validate(o, true));
+    }
+
+    [Fact]
+    public void No_sign_in_method_is_refused()
+    {
+        var o = Valid();
+        o.PasswordSignIn = false;
+
+        Assert.Contains("Turn on PasswordSignIn or name at least one of ExternalProviders.", AppKitMcpOptions.Validate(o, false));
+    }
+
+    [Fact]
+    public void AllowAnyActiveUser_with_a_required_role_is_refused()
+    {
+        var o = Valid();
+        o.AllowAnyActiveUser = true;
+
+        Assert.Contains("RequiredRole must be empty when AllowAnyActiveUser is true.", AppKitMcpOptions.Validate(o, false));
+    }
+
+    [Fact]
+    public void A_language_other_than_en_or_no_is_refused()
+    {
+        var o = Valid();
+        o.Language = "nb";
+
+        Assert.Contains("Language must be en or no.", AppKitMcpOptions.Validate(o, false));
+    }
+
+    [Fact]
+    public async Task AllowAnyActiveUser_without_isActive_fails_start()
+    {
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => TestHost.StartAsync(o =>
+        {
+            o.RequiredRole = "";
+            o.AllowAnyActiveUser = true;
+        }));
+
+        Assert.Contains("AllowAnyActiveUser needs the isActive check passed to AddAppKitMcp.", error.Failures);
+    }
+
+    [Fact]
+    public void AllowAnyActiveUser_cannot_be_turned_on_from_configuration()
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Mcp:Issuer"] = TestHost.Issuer,
+            ["Mcp:ResourceUrl"] = TestHost.ResourceUrl,
+            ["Mcp:RequiredRole"] = "",
+            ["Mcp:AllowAnyActiveUser"] = "true",
+        }).Build().GetSection("Mcp");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IHostEnvironment>(new HostingEnvironment { EnvironmentName = Environments.Development });
+        services.AddDbContext<McpTestDbContext>(o => o.UseNpgsql("Host=unused"));
+        services.AddAppKitMcp<McpTestUser, McpTestDbContext>(section, isActive: _ => true);
+        using var provider = services.BuildServiceProvider();
+
+        var error = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<AppKitMcpOptions>>().Value);
+
+        Assert.Contains("RequiredRole is required.", error.Failures);
     }
 }

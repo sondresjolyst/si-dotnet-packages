@@ -12,8 +12,26 @@ public sealed class AppKitMcpOptions
     /// <summary>The public URL of the MCP endpoint.</summary>
     public string ResourceUrl { get; set; } = "";
 
-    /// <summary>The role a user needs to sign in through the server.</summary>
+    /// <summary>The role a user needs to sign in through the server. Empty when <see cref="AllowAnyActiveUser"/> is true.</summary>
     public string RequiredRole { get; set; } = "";
+
+    /// <summary>
+    /// Lets every user who passes the <c>isActive</c> check of <c>AddAppKitMcp</c> connect, with no role. For an app
+    /// without roles. Only code sets it: <c>AddAppKitMcp</c> resets a value bound from configuration to false.
+    /// </summary>
+    public bool AllowAnyActiveUser { get; set; }
+
+    /// <summary>Whether the login page has the email and password form. On by default.</summary>
+    public bool PasswordSignIn { get; set; } = true;
+
+    /// <summary>The external sign-in providers the login page offers, by provider name such as <c>github</c>. Empty by default.</summary>
+    public IList<string> ExternalProviders { get; } = [];
+
+    /// <summary>
+    /// The language of the sign-in and consent pages, <c>en</c> or <c>no</c>. Null by default, so the browser's
+    /// Accept-Language decides.
+    /// </summary>
+    public string? Language { get; set; }
 
     /// <summary>Hosts of client metadata documents that may identify a client. Empty by default.</summary>
     public IList<string> AllowedClientHosts { get; } = [];
@@ -75,9 +93,26 @@ public sealed class AppKitMcpOptions
             problems.Add("Issuer must be an https URL.");
         }
 
-        if (string.IsNullOrWhiteSpace(o.RequiredRole))
+        if (o.AllowAnyActiveUser)
+        {
+            if (!string.IsNullOrEmpty(o.RequiredRole))
+            {
+                problems.Add("RequiredRole must be empty when AllowAnyActiveUser is true.");
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(o.RequiredRole))
         {
             problems.Add("RequiredRole is required.");
+        }
+
+        if (!o.PasswordSignIn && o.ExternalProviders.Count == 0)
+        {
+            problems.Add("Turn on PasswordSignIn or name at least one of ExternalProviders.");
+        }
+
+        if (o.Language is not (null or "en" or "no"))
+        {
+            problems.Add("Language must be en or no.");
         }
 
         if (!Uri.TryCreate(o.ResourceUrl, UriKind.Absolute, out var resource)
@@ -102,14 +137,14 @@ public sealed class AppKitMcpOptions
 
         if (!IsPagePath(o.LoginPath))
         {
-            problems.Add("LoginPath must be a path such as /oauth/login, other than the authorize, token and consent paths.");
+            problems.Add("LoginPath must be a path such as /oauth/login, other than the authorize, token and consent paths and outside /oauth/external.");
         }
 
         if (!IsPagePath(o.ConsentPath)
             || !o.ConsentPath.StartsWith(AppKitMcpOAuthEndpoints.FlowCookiePath + "/", StringComparison.Ordinal)
             || string.Equals(o.ConsentPath, o.LoginPath, StringComparison.Ordinal))
         {
-            problems.Add("ConsentPath must be a path under /oauth/, such as /oauth/consent, other than the authorize, token and login paths.");
+            problems.Add("ConsentPath must be a path under /oauth/, such as /oauth/consent, other than the authorize, token and login paths and outside /oauth/external.");
         }
 
         if (o.StoredClientGrace < TimeSpan.Zero)
@@ -177,7 +212,9 @@ public sealed class AppKitMcpOptions
         && !path.EndsWith('/')
         && !path.Split('/').Any(segment => segment is "." or "..")
         && !string.Equals(path, AppKitMcpOAuthEndpoints.AuthorizePath, StringComparison.OrdinalIgnoreCase)
-        && !string.Equals(path, AppKitMcpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase);
+        && !string.Equals(path, AppKitMcpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(path, AppKitMcpOAuthEndpoints.ExternalPath, StringComparison.OrdinalIgnoreCase)
+        && !path.StartsWith(AppKitMcpOAuthEndpoints.ExternalPath + "/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsHttps(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps;

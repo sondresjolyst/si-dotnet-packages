@@ -23,8 +23,8 @@ public static class McpServiceCollectionExtensions
     /// the cookie scheme <see cref="AppKitMcpOAuthEndpoints.FlowScheme"/> holds the user id and security stamp for
     /// 15 minutes. Before the consent page shows and before the token endpoint issues tokens for a code or a refresh
     /// token, the user is checked again: the user must exist, not be locked out, still have
-    /// <see cref="AppKitMcpOptions.RequiredRole"/> and still have the security stamp from sign-in (the server records
-    /// it in the grant). Identity must be registered for <typeparamref name="TUser"/>. Antiforgery is registered for
+    /// <see cref="AppKitMcpOptions.RequiredRole"/> unless <see cref="AppKitMcpOptions.AllowAnyActiveUser"/> is set, and
+    /// still have the security stamp from sign-in (the server records it in the grant). Identity must be registered for <typeparamref name="TUser"/>. Antiforgery is registered for
     /// the two forms. It also registers the resource side: OpenIddict validation for access tokens whose audience is
     /// <see cref="AppKitMcpOptions.ResourceUrl"/>, the scheme <see cref="AppKitMcpPolicies.AuthenticationScheme"/>, the
     /// protected resource metadata and the policies in <see cref="AppKitMcpPolicies"/>. On every MCP request the user
@@ -48,8 +48,14 @@ public static class McpServiceCollectionExtensions
 
         services.AddOptions<AppKitMcpOptions>()
             .Bind(section)
-            .Configure(o => configure?.Invoke(o))
+            .Configure(o =>
+            {
+                // Only code may let every active user in, so a configuration value cannot open the server.
+                o.AllowAnyActiveUser = false;
+                configure?.Invoke(o);
+            })
             .ValidateOnStart();
+        services.AddSingleton(new McpActiveCheck(isActive is not null));
         services.AddSingleton<IValidateOptions<AppKitMcpOptions>, McpOptionsValidator>();
         services.AddAppKitMcpClientResolution();
         services.AddSingleton(new McpUserCheckOptions<TUser> { IsActive = isActive });

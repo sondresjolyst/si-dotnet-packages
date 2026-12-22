@@ -81,7 +81,7 @@ public static partial class AppKitMcpOAuthEndpoints
         }
 
         return McpPages.Login(texts, SiteName(settings), http.Request.PathBase + settings.LoginPath, returnUrl!,
-            antiforgery.GetAndStoreTokens(http));
+            settings.PasswordSignIn ? antiforgery.GetAndStoreTokens(http) : null);
     }
 
     private static async Task<IResult> LoginAsync(
@@ -288,7 +288,7 @@ internal sealed partial class McpInteraction<TUser>(
     IOpenIddictApplicationManager applications,
     IOpenIddictAuthorizationManager authorizations,
     ILogger<McpInteraction<TUser>> logger) : IMcpInteraction
-    where TUser : class
+    where TUser : IdentityUser
 {
     public async Task<McpLoginOutcome> PasswordSignInAsync(HttpContext http, string email, string password)
     {
@@ -419,7 +419,7 @@ internal interface IMcpStartupWork;
 /// is no dummy user, and the check is skipped.
 /// </summary>
 internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
-    where TUser : class
+    where TUser : IdentityUser
 {
     private readonly TUser? _user;
     private readonly string? _hash;
@@ -460,14 +460,15 @@ internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
 
 /// <summary>
 /// The user checks shared by the token endpoint, the MCP endpoint and the login and consent pages: the user must
-/// exist, not be locked out for good, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the store keeps security
-/// stamps, still have the stamp the principal carries.
+/// exist, not be locked out for good, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> unless
+/// <see cref="AppKitMcpOptions.AllowAnyActiveUser"/> is set and, when the store keeps security stamps, still have the stamp
+/// the principal carries.
 /// </summary>
 internal sealed class McpUserVerifier<TUser>(
     UserManager<TUser> users,
     McpUserCheckOptions<TUser> check,
     IOptions<AppKitMcpOptions> options)
-    where TUser : class
+    where TUser : IdentityUser
 {
     /// <summary>The user named by the principal's <c>sub</c>, or null and the reason it was refused.</summary>
     public async Task<(TUser? User, string? Reason)> CheckAsync(ClaimsPrincipal? principal)
@@ -507,7 +508,8 @@ internal sealed class McpUserVerifier<TUser>(
     }
 
     /// <summary>
-    /// Null when the user is not locked out for good, is active and has the required role, or else the reason.
+    /// Null when the user is not locked out for good, is active and has the required role, or else the reason. With
+    /// <see cref="AppKitMcpOptions.AllowAnyActiveUser"/> the role is not checked.
     /// Only a lockout that ends at <see cref="DateTimeOffset.MaxValue"/> counts. AppKit's account deletion sets it, and
     /// an app that deactivates users with a lockout uses it too. A lockout after wrong passwords blocks only the password sign-in on the login page, so locking
     /// the account from outside cannot end the user's connections.
@@ -525,7 +527,8 @@ internal sealed class McpUserVerifier<TUser>(
             return "user not active";
         }
 
-        if (!await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
+        if (!options.Value.AllowAnyActiveUser
+            && !await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
         {
             return "user not in the required role";
         }
@@ -583,7 +586,7 @@ internal sealed class McpFlowCookieSetup(IHostEnvironment environment) : IConfig
 internal static class McpInteractionServices
 {
     public static void AddMcpInteraction<TUser>(this IServiceCollection services)
-        where TUser : class
+        where TUser : IdentityUser
     {
         services.AddAntiforgery();
         services.AddScoped<McpUserVerifier<TUser>>();

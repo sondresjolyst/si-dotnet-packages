@@ -38,6 +38,9 @@ public static partial class AppKitMcpOAuthEndpoints
     /// <summary>The token endpoint. OpenIddict handles it in full.</summary>
     public const string TokenPath = "/oauth/token";
 
+    /// <summary>The path reserved for external sign-in. The login and consent pages may not be at it or under it.</summary>
+    public const string ExternalPath = "/oauth/external";
+
     /// <summary>
     /// Maps the authorize endpoint and the login and consent pages at <see cref="AppKitMcpOptions.LoginPath"/> and
     /// <see cref="AppKitMcpOptions.ConsentPath"/>. OpenIddict has already refused an invalid request, so the
@@ -57,7 +60,11 @@ public static partial class AppKitMcpOAuthEndpoints
         var group = endpoints.MapGroup("");
         group.AllowAnonymous().ExcludeFromDescription();
         group.MapGet(options.LoginPath, LoginPage);
-        group.MapPost(options.LoginPath, LoginAsync);
+        if (options.PasswordSignIn)
+        {
+            group.MapPost(options.LoginPath, LoginAsync);
+        }
+
         group.MapGet(options.ConsentPath, ConsentPageAsync);
         group.MapPost(options.ConsentPath, ConsentAsync);
         group.MapMethods(AuthorizePath, [HttpMethods.Get, HttpMethods.Post], AuthorizeAsync);
@@ -108,12 +115,23 @@ internal sealed class McpServerOptionsSetup(IOptions<AppKitMcpOptions> mcp, IHos
     }
 }
 
-/// <summary>Runs <see cref="AppKitMcpOptions.Validate"/> for the current environment.</summary>
-internal sealed class McpOptionsValidator(IHostEnvironment environment) : IValidateOptions<AppKitMcpOptions>
+/// <summary>Whether <c>AddAppKitMcp</c> got an <c>isActive</c> check.</summary>
+internal sealed record McpActiveCheck(bool Present);
+
+/// <summary>
+/// Runs <see cref="AppKitMcpOptions.Validate"/> for the current environment. <see cref="AppKitMcpOptions.AllowAnyActiveUser"/>
+/// also needs the <c>isActive</c> check, since that check then decides alone who may connect.
+/// </summary>
+internal sealed class McpOptionsValidator(IHostEnvironment environment, McpActiveCheck active) : IValidateOptions<AppKitMcpOptions>
 {
     public ValidateOptionsResult Validate(string? name, AppKitMcpOptions options)
     {
-        var problems = AppKitMcpOptions.Validate(options, environment.IsDevelopment());
+        var problems = AppKitMcpOptions.Validate(options, environment.IsDevelopment()).ToList();
+        if (options.AllowAnyActiveUser && !active.Present)
+        {
+            problems.Add("AllowAnyActiveUser needs the isActive check passed to AddAppKitMcp.");
+        }
+
         return problems.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(problems);
     }
 }
@@ -461,7 +479,7 @@ internal sealed class McpUserCheckOptions<TUser>
 internal sealed partial class McpTokenUserCheck<TUser>(
     McpUserVerifier<TUser> verifier,
     ILogger<McpTokenUserCheck<TUser>> logger) : IOpenIddictServerHandler<HandleTokenRequestContext>
-    where TUser : class
+    where TUser : IdentityUser
 {
     public async ValueTask HandleAsync(HandleTokenRequestContext context)
     {

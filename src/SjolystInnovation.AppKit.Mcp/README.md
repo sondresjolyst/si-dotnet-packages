@@ -52,7 +52,11 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | --- | --- |
 | `Issuer` | The public base URL of the authorization server. |
 | `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
-| `RequiredRole` | The role a user needs to sign in through the server. |
+| `RequiredRole` | The role a user needs to sign in through the server. Must be empty when `AllowAnyActiveUser` is true. |
+| `AllowAnyActiveUser` | Lets every user who passes `isActive` connect, with no role. Defaults to false. Set it in code only. `AddAppKitMcp` resets a value from configuration to false, and start-up fails without `isActive`. |
+| `PasswordSignIn` | Whether the login page has the email and password form. Defaults to true. |
+| `ExternalProviders` | Names of the external sign-in providers the login page offers, such as `github`. Empty by default. With `PasswordSignIn` off, name at least one. |
+| `Language` | `en` or `no` fixes the language of the sign-in and consent pages. Defaults to null, so the browser decides. |
 | `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
 | `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. A loopback http entry matches any port, see below. |
 | `AccessTokenLifetime` | Defaults to one hour. |
@@ -60,7 +64,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |
 | `SigningCertificate`, `EncryptionCertificate` | Base64 PFX certificates. Both are required outside development. |
 | `SiteName` | The site name on the sign-in and consent pages. Defaults to the issuer's host. |
-| `LoginPath`, `ConsentPath` | Paths of the sign-in and consent pages. `ConsentPath` must be under `/oauth/`. |
+| `LoginPath`, `ConsentPath` | Paths of the sign-in and consent pages. `ConsentPath` must be under `/oauth/`. Neither may be at or under `/oauth/external`. |
 | `TextOverrides` | Replaces the text on those pages. See below. |
 
 `AppKitMcpOptions.Validate` returns a list of problems, or an empty list when the options are valid.
@@ -69,8 +73,17 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 
 `MapAppKitMcpOAuth` maps the authorize endpoint and two server-rendered pages:
 
-- `LoginPath` (default `/oauth/login`): the user signs in with email and password. Identity's lockout rules apply. Only a user with `RequiredRole` may go on.
+- `LoginPath` (default `/oauth/login`): the user signs in with email and password. Identity's lockout rules apply. Only a user with `RequiredRole` may go on. With `PasswordSignIn` off, the page has no form and the POST is not mapped.
 - `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels.
+
+An app without roles sets `AllowAnyActiveUser` in code and passes an `isActive` to `AddAppKitMcp`. That check then decides alone who may connect, here and on every later check.
+
+```csharp
+builder.Services.AddAppKitMcp<User, AppDbContext>(
+    builder.Configuration.GetSection("Mcp"),
+    o => o.AllowAnyActiveUser = true,
+    isActive: u => u.IsOwner);
+```
 
 A lockout after wrong passwords blocks only the password sign-in on the login page. It does not end connections the user has already approved, so no one can cut a connection by locking the account from outside. The consent page, the token endpoint and the MCP endpoint refuse a locked out user only when the lockout ends at `DateTimeOffset.MaxValue`, which AppKit's account deletion sets. An app that deactivates users with a lockout must use that value too.
 
@@ -90,7 +103,7 @@ A request must ask for `content:read`, because the MCP endpoint needs it. A requ
 
 The pages have no second step. An account with two-step sign-in turned on (`UserManager.GetTwoFactorEnabledAsync`) cannot connect a client. After a correct password it sees a page that says so, and it gets no flow cookie. Use an admin account without two-step sign-in to connect.
 
-The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise.
+The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise. Set `Language` to `en` or `no` to use one language whatever the browser prefers.
 
 ### Text overrides
 
@@ -205,7 +218,7 @@ A request to the endpoint needs an access token from this server:
 - The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
 - The token and its connection must not be revoked. This is checked in the database on every request, so a revoke takes effect at once.
 - The token must have `content:read`, or the answer is 403.
-- The user must still exist, not be locked out for good, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
+- The user must still exist, not be locked out for good, be active and have `RequiredRole` unless `AllowAnyActiveUser` is set, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
 
 Without a valid token the answer is 401 with `WWW-Authenticate: Bearer resource_metadata="<resource origin>/.well-known/oauth-protected-resource<resource path>"`. That document (RFC 9728) has `resource` equal to `ResourceUrl` and one `authorization_servers` entry equal to the issuer.
 

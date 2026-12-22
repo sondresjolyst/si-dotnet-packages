@@ -18,7 +18,7 @@ internal static class McpPages
     private static string E(string? value) => s_encoder.Encode(value ?? "");
 
     public static McpPageResult Login(
-        McpTexts texts, string siteName, string action, string returnUrl, AntiforgeryTokenSet tokens,
+        McpTexts texts, string siteName, string action, string returnUrl, AntiforgeryTokenSet? tokens,
         string? email = null, string? error = null)
     {
         var body = new StringBuilder();
@@ -27,6 +27,12 @@ internal static class McpPages
         if (error is not null)
         {
             body.Append("<p class=\"error\" role=\"alert\">").Append(E(error)).Append("</p>");
+        }
+
+        // Without password sign-in there are no tokens and no form.
+        if (tokens is null)
+        {
+            return new McpPageResult(StatusCodes.Status200OK, Document(texts, siteName, texts[McpTexts.LoginTitle], body));
         }
 
         body.Append("<form method=\"post\" action=\"").Append(E(action)).Append("\">");
