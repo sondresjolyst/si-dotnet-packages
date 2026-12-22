@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.GitHub-v0.2.0...SjolystInnovation.AppKit.GitHub-v0.3.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** add the external authorize url contract ([6036e32](https://github.com/sondresjolyst/si-dotnet-packages/commit/6036e32aadd89cdc97608db3ed5b533fa62f2465))
+* **github:** build the github authorize url ([6036e32](https://github.com/sondresjolyst/si-dotnet-packages/commit/6036e32aadd89cdc97608db3ed5b533fa62f2465))
+* **mcp:** sign in through external providers on the login page ([6036e32](https://github.com/sondresjolyst/si-dotnet-packages/commit/6036e32aadd89cdc97608db3ed5b533fa62f2465))
+
 ## [0.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.GitHub-v0.1.0...SjolystInnovation.AppKit.GitHub-v0.2.0) (2026-12-21)
 
 
