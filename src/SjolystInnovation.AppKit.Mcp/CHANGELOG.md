@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.3.0...SjolystInnovation.AppKit.Mcp-v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** share external sign-in user checks with AppKit.Mcp ([#216](https://github.com/sondresjolyst/si-dotnet-packages/issues/216)) ([2ed265a](https://github.com/sondresjolyst/si-dotnet-packages/commit/2ed265abf30e8ecf8a4f1e8144a4e9b4624393b2)), closes [#207](https://github.com/sondresjolyst/si-dotnet-packages/issues/207)
+* **mcp:** give each consented scope set its own connection ([#218](https://github.com/sondresjolyst/si-dotnet-packages/issues/218)) ([f06d878](https://github.com/sondresjolyst/si-dotnet-packages/commit/f06d878c844d82739d953219cdc32ae5cb6fa8e0)), closes [#214](https://github.com/sondresjolyst/si-dotnet-packages/issues/214)
+
 ## [0.3.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.2.1...SjolystInnovation.AppKit.Mcp-v0.3.0) (2026-12-22)
 
 
