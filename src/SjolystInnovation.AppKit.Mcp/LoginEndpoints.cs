@@ -343,7 +343,21 @@ internal sealed partial class McpInteraction<TUser>(
     {
         var handler = http.RequestServices.GetServices<IAppKitExternalSignIn<TUser>>()
             .First(p => string.Equals(p.Provider, provider, StringComparison.OrdinalIgnoreCase));
-        var result = await handler.SignInAsync(request, http.RequestAborted).ConfigureAwait(false);
+        ExternalSignInResult<TUser> result;
+        try
+        {
+            result = await handler.SignInAsync(request, http.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The callback answers with the login page, so the state cookie it removes stays removed.
+            if (logger.IsEnabled(LogLevel.Warning))
+            {
+                LogProviderThrew(logger, provider, ex.GetType().Name);
+            }
+            return McpExternalOutcome.Failed;
+        }
+
         if (result.User is not { } user)
         {
             LogExternal(logger, provider, "refused by the provider with " + result.ErrorCode);
@@ -457,6 +471,9 @@ internal sealed partial class McpInteraction<TUser>(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "MCP login with {Provider}: {Outcome}")]
     private static partial void LogExternal(ILogger logger, string provider, string outcome);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "MCP login with {Provider} failed: the provider threw {ExceptionType}")]
+    private static partial void LogProviderThrew(ILogger logger, string provider, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "MCP login with {Provider} could not be completed")]
     private static partial void LogCompleteFailed(ILogger logger, Exception exception, string provider);

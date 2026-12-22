@@ -327,6 +327,34 @@ public sealed partial class ExternalSignInTests
         Assert.False(SetsFlowCookie(response));
     }
 
+    public static TheoryData<string> ProviderFailures => ["refusal", "throws"];
+
+    [Theory]
+    [MemberData(nameof(ProviderFailures))]
+    public async Task A_provider_failure_shows_the_failure_text_and_ends_the_state(string kind)
+    {
+        await using var setup = await StartAsync();
+        if (kind == "refusal")
+        {
+            setup.Provider.Refusal = (AuthErrorCodes.ExternalSignInFailed, StatusCodes.Status400BadRequest);
+        }
+        else
+        {
+            setup.Provider.SignInThrows = true;
+        }
+
+        using var browser = setup.Host.CreateBrowser("en");
+        var state = await StartSignInAsync(browser, NewAuthorizeUrl());
+
+        var response = await browser.GetAsync(CallbackUrl(state));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(FailureText, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.False(SetsFlowCookie(response));
+        Assert.Contains(SetCookies(response), c => c.StartsWith(StateCookie + "=;", StringComparison.Ordinal));
+        Assert.Equal(0, setup.Provider.Completions);
+    }
+
     public static TheoryData<string> RefusedUsers => ["no required role", "not active", "permanent lockout", "temporary lockout"];
 
     [Theory]
