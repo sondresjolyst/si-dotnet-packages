@@ -3,10 +3,14 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using SjolystInnovation.AppKit.Auth;
 using Xunit;
@@ -35,6 +39,7 @@ public sealed partial class ExternalSignInTests
         Action<AppKitMcpOptions>? configure = null,
         Func<McpTestUser, bool>? isActive = null,
         string? pathBase = null,
+        Action<IServiceCollection>? services = null,
         params string[] roles)
     {
         var provider = new FakeExternalProvider();
@@ -50,6 +55,7 @@ public sealed partial class ExternalSignInTests
             {
                 provider.Register(s);
                 other.Register(s);
+                services?.Invoke(s);
             },
             isActive: isActive,
             pathBase: pathBase);
@@ -359,13 +365,32 @@ public sealed partial class ExternalSignInTests
         Assert.Equal(0, setup.Provider.Completions);
     }
 
-    public static TheoryData<string> RefusedUsers => ["no required role", "not active", "permanent lockout", "temporary lockout"];
+    // Each kind with the reason the login page logs for it. The shared checks run before the verifier, so a permanent
+    // lockout is refused as a lockout.
+    public static TheoryData<string, string> RefusedUsers => new()
+    {
+        { "no required role", "user not in the required role" },
+        { "not active", "user not active" },
+        { "permanent lockout", "locked out" },
+        { "temporary lockout", "locked out" },
+        { "unconfirmed email", "sign-in not allowed" },
+    };
 
     [Theory]
     [MemberData(nameof(RefusedUsers))]
-    public async Task A_user_the_checks_refuse_never_completes(string kind)
+    public async Task A_user_the_checks_refuse_never_completes(string kind, string reason)
     {
-        await using var setup = await StartAsync(isActive: u => !u.Disabled, roles: kind == "no required role" ? ["Other"] : ["Admin"]);
+        var logs = new FakeLogCollector();
+        await using var setup = await StartAsync(isActive: u => !u.Disabled,
+            services: s =>
+            {
+                s.AddLogging(b => b.AddProvider(new FakeLoggerProvider(logs)));
+                if (kind == "unconfirmed email")
+                {
+                    s.Configure<IdentityOptions>(o => o.SignIn.RequireConfirmedEmail = true);
+                }
+            },
+            roles: kind == "no required role" ? ["Other"] : ["Admin"]);
         var host = setup.Host;
         switch (kind)
         {
@@ -382,6 +407,13 @@ public sealed partial class ExternalSignInTests
             case "temporary lockout":
                 await host.ChangeUserAsync(setup.UserId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
                 break;
+            case "unconfirmed email":
+                await host.ChangeUserAsync(setup.UserId, (users, user) =>
+                {
+                    user.EmailConfirmed = false;
+                    return users.UpdateAsync(user);
+                });
+                break;
         }
 
         setup.Provider.User = await UserAsync(host, setup.UserId);
@@ -394,6 +426,7 @@ public sealed partial class ExternalSignInTests
         Assert.Contains(NotAllowedText, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.False(SetsFlowCookie(response));
         Assert.Equal(0, setup.Provider.Completions);
+        Assert.Contains(logs.GetSnapshot(), r => r.Message == "MCP login with test: " + reason);
     }
 
     [Fact]
@@ -412,6 +445,80 @@ public sealed partial class ExternalSignInTests
         Assert.False(SetsFlowCookie(response));
         Assert.Equal(1, setup.Provider.Completions);
         Assert.StartsWith("/oauth/login?", (await browser.GetAsync(url)).Headers.Location!.OriginalString, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_completion_that_times_out_shows_the_failure_text()
+    {
+        await using var setup = await StartAsync();
+        setup.Provider.CompletionRuns = _ => throw new TaskCanceledException("The provider timed out.");
+        using var browser = setup.Host.CreateBrowser("en");
+        var state = await StartSignInAsync(browser, NewAuthorizeUrl());
+
+        var response = await browser.GetAsync(CallbackUrl(state));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(FailureText, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.False(SetsFlowCookie(response));
+        Assert.Equal(1, setup.Provider.Completions);
+    }
+
+    [Fact]
+    public async Task A_completion_cancelled_with_the_request_is_let_through()
+    {
+        var served = new TaskCompletionSource<(Exception? Thrown, int Status)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var setup = await StartAsync(services: s => s.AddSingleton<IStartupFilter>(new RecordCallback(served)));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        setup.Provider.CompletionRuns = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var browser = setup.Host.CreateBrowser("en");
+        var state = await StartSignInAsync(browser, NewAuthorizeUrl());
+        using var cancellation = new CancellationTokenSource();
+
+        var callback = browser.GetAsync(CallbackUrl(state), cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        // The browser gave up on the request, so its call throws whatever the server does. The recorder shows what
+        // the login page let through.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callback);
+        // The host runs in Development, and the developer exception page answers 499 for a cancellation that ends an
+        // aborted request. The login page would have answered 200 with the failure text.
+        Assert.Equal((null, StatusCodes.Status499ClientClosedRequest), await served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    /// <summary>
+    /// Records how the request to the callback ended, outside the developer exception page: the exception it let through,
+    /// or else its status.
+    /// </summary>
+    private sealed class RecordCallback(TaskCompletionSource<(Exception? Thrown, int Status)> served) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, inner) =>
+            {
+                if (!context.Request.Path.Value!.EndsWith("/callback", StringComparison.Ordinal))
+                {
+                    await inner(context);
+                    return;
+                }
+
+                try
+                {
+                    await inner(context);
+                    served.TrySetResult((null, context.Response.StatusCode));
+                }
+                catch (Exception e)
+                {
+                    served.TrySetResult((e, 0));
+                    throw;
+                }
+            });
+            next(app);
+        };
     }
 
     [Fact]

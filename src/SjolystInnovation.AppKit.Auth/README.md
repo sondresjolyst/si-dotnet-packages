@@ -261,7 +261,8 @@ A provider implements `IAppKitExternalSignIn<TUser>` and registers it. The endpo
 `Provider` matches the route, ignoring case. `SignInAsync` trades the code for the person, finds or
 creates their account, and returns `ExternalSignInResult<TUser>.Success(user, complete)`. For a refusal it
 returns `ExternalSignInResult<TUser>.Failure(errorCode, status)`, and the endpoint answers that code and
-status. The status must be from 400 to 599.
+status. The status must be from 400 to 599. If `SignInAsync` throws, the endpoint answers
+`400 externalSignInFailed`, unless the request was aborted, and logs the provider and the type of the exception.
 
 A provider can also register `IAppKitExternalAuthorizeUrl`. It builds the provider's authorize URL from
 an `ExternalAuthorizeRequest` (redirect URI, state and S256 code challenge), and its `Provider` matches the
@@ -269,8 +270,8 @@ one of the sign-in. A host that starts the sign-in itself, such as the sign-in p
 
 The endpoint then checks the user. It runs `complete` only for a user who passed, right before it issues
 tokens. Store what belongs to the sign-in there, such as the provider's tokens, so a refused user gets
-nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens.
-`complete` is optional. A provider keeps no state between the two steps, so it may be registered with any
+nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens,
+unless the request was aborted. `complete` is optional. A provider keeps no state between the two steps, so it may be registered with any
 lifetime.
 
 | Code | When | Status |

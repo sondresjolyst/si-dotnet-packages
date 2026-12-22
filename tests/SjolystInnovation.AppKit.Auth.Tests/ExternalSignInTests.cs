@@ -30,20 +30,29 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         public bool CompleteFails { get; set; }
 
-        // A success gets a completion that records the user, or throws when CompleteFails is set.
-        public Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
+        /// <summary>When set, the completion runs it first, so a test can make the completion throw or wait.</summary>
+        public Func<CancellationToken, Task>? CompleteRuns { get; set; }
+
+        /// <summary>When set, runs before the answer, so a test can make the exchange throw or wait.</summary>
+        public Func<CancellationToken, Task>? Before { get; set; }
+
+        // A success gets a completion that records the user. It throws when CompleteFails is set or CompleteRuns throws.
+        public async Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
         {
             Received = request;
+            if (Before is { } before)
+                await before(cancellationToken);
             var answer = Answer(request);
-            return Task.FromResult(answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer);
+            return answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer;
         }
 
-        private Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
+        private async Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
         {
             if (CompleteFails)
                 throw new InvalidOperationException("The provider could not store its tokens.");
+            if (CompleteRuns is { } runs)
+                await runs(cancellationToken);
             Completed = user;
-            return Task.CompletedTask;
         }
     }
 
@@ -64,6 +73,9 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly FakeProvider _provider = new();
+
+    // What the request pipeline ended with: null for an answer, or the exception it let through.
+    private readonly TaskCompletionSource<Exception?> _served = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IHost? _host;
     private HttpClient _client = default!;
 
@@ -104,6 +116,19 @@ public sealed class ExternalSignInTests : IAsyncDisposable
                 })
                 .Configure(app =>
                 {
+                    app.Use(async (context, next) =>
+                    {
+                        try
+                        {
+                            await next(context);
+                            _served.TrySetResult(null);
+                        }
+                        catch (Exception e)
+                        {
+                            _served.TrySetResult(e);
+                            throw;
+                        }
+                    });
                     app.UseRouting();
                     app.UseEndpoints(e => e.MapAppKitAuth<IdentityTestUser, IdentityTestDbContext>(configure: authConfigure)
                         .MapAppKitExternalSignIn<IdentityTestUser, IdentityTestDbContext>(configure));
@@ -212,6 +237,88 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.Equal(0, RefreshTokenCount());
     }
 
+    public static TheoryData<string> ProviderExceptions => ["throws", "times out"];
+
+    [Theory]
+    [MemberData(nameof(ProviderExceptions))]
+    public async Task A_provider_that_throws_answers_400_externalSignInFailed(string kind)
+    {
+        await StartAsync();
+        _provider.Before = _ => kind == "throws"
+            ? throw new HttpRequestException("The provider is down.")
+            : throw new TaskCanceledException("The provider timed out.");
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Null(await _served.Task);
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_provider_cancelled_with_the_request_is_let_through()
+    {
+        await StartAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _provider.Before = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var cancellation = new CancellationTokenSource();
+
+        var post = _client.PostAsJsonAsync("/api/auth/external/github", ValidBody, cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => post);
+        Assert.IsAssignableFrom<OperationCanceledException>(await _served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_completion_that_times_out_answers_400_externalSignInFailed()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+        _provider.CompleteRuns = _ => throw new TaskCanceledException("The provider timed out.");
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Null(await _served.Task);
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_completion_cancelled_with_the_request_is_let_through()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _provider.CompleteRuns = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var cancellation = new CancellationTokenSource();
+
+        var post = _client.PostAsJsonAsync("/api/auth/external/github", ValidBody, cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        // The client gave up on the request, so its call throws whatever the server does. The middleware shows what
+        // the endpoint let through.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => post);
+        Assert.IsAssignableFrom<OperationCanceledException>(await _served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Null(_provider.Completed);
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
     [Fact]
     public void Failure_needs_an_error_status() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => ExternalSignInResult<IdentityTestUser>.Failure("notAllowed", 200));
@@ -280,6 +387,20 @@ public sealed class ExternalSignInTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal("lockedOut", (await JsonAsync(response)).GetProperty("code").GetString());
         Assert.Equal(0, RefreshTokenCount());
+        Assert.Null(_provider.Completed);
+    }
+
+    [Fact]
+    public async Task IsActive_is_checked_before_the_lockout()
+    {
+        await StartAsync(o => o.IsActive = _ => false);
+        var user = await UserAsync(lockoutEnd: DateTimeOffset.UtcNow.AddHours(1));
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+
+        var response = await PostAsync("github", ValidBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
         Assert.Null(_provider.Completed);
     }
 
