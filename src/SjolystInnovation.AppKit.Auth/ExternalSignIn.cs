@@ -172,28 +172,21 @@ public static partial class ExternalSignInEndpointsExtensions
         }
 
         var users = services.GetRequiredService<UserManager<TUser>>();
-        if (await users.IsLockedOutAsync(user))
+        if (await ExternalSignInChecks.CheckUserAsync(users, services.GetRequiredService<SignInManager<TUser>>(), user) is { } refusal)
         {
-            AuthEndpointsExtensions.Log.LockedOut(logger, user.Id);
-            return AuthResults.Error(AuthErrorCodes.LockedOut, AuthResults.LockedOutMessage, StatusCodes.Status401Unauthorized);
-        }
-        if (!await services.GetRequiredService<SignInManager<TUser>>().CanSignInAsync(user))
-        {
+            if (refusal == ExternalSignInRefusal.LockedOut)
+            {
+                AuthEndpointsExtensions.Log.LockedOut(logger, user.Id);
+                return AuthResults.Error(AuthErrorCodes.LockedOut, AuthResults.LockedOutMessage, StatusCodes.Status401Unauthorized);
+            }
             Log.Inactive(logger, user.Id, handler.Provider);
             return AuthResults.Error(AuthErrorCodes.InactiveAccount, "This account cannot sign in.", StatusCodes.Status403Forbidden);
         }
 
-        if (result.Complete is { } complete)
+        if (await ExternalSignInChecks.CompleteAsync(result, http.RequestAborted) is { } failure)
         {
-            try
-            {
-                await complete(user, http.RequestAborted);
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                Log.CompleteFailed(logger, e, user.Id, handler.Provider);
-                return AuthResults.Error(AuthErrorCodes.ExternalSignInFailed, "Sign-in with the provider failed.", StatusCodes.Status400BadRequest);
-            }
+            Log.CompleteFailed(logger, failure, user.Id, handler.Provider);
+            return AuthResults.Error(AuthErrorCodes.ExternalSignInFailed, "Sign-in with the provider failed.", StatusCodes.Status400BadRequest);
         }
 
         var token = services.GetRequiredService<IJwtTokenService>().Build(user, await users.GetRolesAsync(user));

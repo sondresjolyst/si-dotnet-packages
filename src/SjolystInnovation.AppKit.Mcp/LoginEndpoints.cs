@@ -365,26 +365,22 @@ internal sealed partial class McpInteraction<TUser>(
         }
 
         // Any lockout counts here, as on Auth's own external sign-in, so the provider is no way around one.
-        var reason = await users.IsLockedOutAsync(user).ConfigureAwait(false) ? "locked out"
-            : !await signIn.CanSignInAsync(user).ConfigureAwait(false) ? "sign-in not allowed"
-            : await verifier.CheckAllowedAsync(user).ConfigureAwait(false);
+        var reason = await ExternalSignInChecks.CheckUserAsync(users, signIn, user).ConfigureAwait(false) switch
+        {
+            null => await verifier.CheckAllowedAsync(user).ConfigureAwait(false),
+            ExternalSignInRefusal.LockedOut => "locked out",
+            _ => "sign-in not allowed",
+        };
         if (reason is not null)
         {
             LogExternal(logger, provider, reason);
             return McpExternalOutcome.NotAllowed;
         }
 
-        if (result.Complete is { } complete)
+        if (await ExternalSignInChecks.CompleteAsync(result, http.RequestAborted).ConfigureAwait(false) is { } failure)
         {
-            try
-            {
-                await complete(user, http.RequestAborted).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                LogCompleteFailed(logger, ex, provider);
-                return McpExternalOutcome.Failed;
-            }
+            LogCompleteFailed(logger, failure, provider);
+            return McpExternalOutcome.Failed;
         }
 
         await SignInFlowAsync(http, user).ConfigureAwait(false);

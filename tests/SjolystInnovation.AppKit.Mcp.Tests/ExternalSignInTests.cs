@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using SjolystInnovation.AppKit.Auth;
 using Xunit;
@@ -35,6 +37,7 @@ public sealed partial class ExternalSignInTests
         Action<AppKitMcpOptions>? configure = null,
         Func<McpTestUser, bool>? isActive = null,
         string? pathBase = null,
+        Action<IServiceCollection>? services = null,
         params string[] roles)
     {
         var provider = new FakeExternalProvider();
@@ -50,6 +53,7 @@ public sealed partial class ExternalSignInTests
             {
                 provider.Register(s);
                 other.Register(s);
+                services?.Invoke(s);
             },
             isActive: isActive,
             pathBase: pathBase);
@@ -359,13 +363,32 @@ public sealed partial class ExternalSignInTests
         Assert.Equal(0, setup.Provider.Completions);
     }
 
-    public static TheoryData<string> RefusedUsers => ["no required role", "not active", "permanent lockout", "temporary lockout"];
+    // Each kind with the reason the login page logs for it. The shared checks run before the verifier, so a permanent
+    // lockout is refused as a lockout.
+    public static TheoryData<string, string> RefusedUsers => new()
+    {
+        { "no required role", "user not in the required role" },
+        { "not active", "user not active" },
+        { "permanent lockout", "locked out" },
+        { "temporary lockout", "locked out" },
+        { "unconfirmed email", "sign-in not allowed" },
+    };
 
     [Theory]
     [MemberData(nameof(RefusedUsers))]
-    public async Task A_user_the_checks_refuse_never_completes(string kind)
+    public async Task A_user_the_checks_refuse_never_completes(string kind, string reason)
     {
-        await using var setup = await StartAsync(isActive: u => !u.Disabled, roles: kind == "no required role" ? ["Other"] : ["Admin"]);
+        var logs = new FakeLogCollector();
+        await using var setup = await StartAsync(isActive: u => !u.Disabled,
+            services: s =>
+            {
+                s.AddLogging(b => b.AddProvider(new FakeLoggerProvider(logs)));
+                if (kind == "unconfirmed email")
+                {
+                    s.Configure<IdentityOptions>(o => o.SignIn.RequireConfirmedEmail = true);
+                }
+            },
+            roles: kind == "no required role" ? ["Other"] : ["Admin"]);
         var host = setup.Host;
         switch (kind)
         {
@@ -382,6 +405,13 @@ public sealed partial class ExternalSignInTests
             case "temporary lockout":
                 await host.ChangeUserAsync(setup.UserId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
                 break;
+            case "unconfirmed email":
+                await host.ChangeUserAsync(setup.UserId, (users, user) =>
+                {
+                    user.EmailConfirmed = false;
+                    return users.UpdateAsync(user);
+                });
+                break;
         }
 
         setup.Provider.User = await UserAsync(host, setup.UserId);
@@ -394,6 +424,7 @@ public sealed partial class ExternalSignInTests
         Assert.Contains(NotAllowedText, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.False(SetsFlowCookie(response));
         Assert.Equal(0, setup.Provider.Completions);
+        Assert.Contains(logs.GetSnapshot(), r => r.Message == "MCP login with test: " + reason);
     }
 
     [Fact]
@@ -412,6 +443,23 @@ public sealed partial class ExternalSignInTests
         Assert.False(SetsFlowCookie(response));
         Assert.Equal(1, setup.Provider.Completions);
         Assert.StartsWith("/oauth/login?", (await browser.GetAsync(url)).Headers.Location!.OriginalString, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_cancelled_completion_is_let_through()
+    {
+        await using var setup = await StartAsync();
+        setup.Provider.CompletionCancels = true;
+        using var browser = setup.Host.CreateBrowser("en");
+        var state = await StartSignInAsync(browser, NewAuthorizeUrl());
+
+        // The host runs in Development, so the developer exception page answers the exception it let through.
+        var response = await browser.GetAsync(CallbackUrl(state));
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Contains(nameof(OperationCanceledException), await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.False(SetsFlowCookie(response));
+        Assert.Equal(1, setup.Provider.Completions);
     }
 
     [Fact]
