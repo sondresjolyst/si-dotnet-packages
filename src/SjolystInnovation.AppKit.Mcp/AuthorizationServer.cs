@@ -38,7 +38,12 @@ public static partial class AppKitMcpOAuthEndpoints
     /// <summary>The token endpoint. OpenIddict handles it in full.</summary>
     public const string TokenPath = "/oauth/token";
 
-    /// <summary>The path reserved for external sign-in. The login and consent pages may not be at it or under it.</summary>
+    /// <summary>
+    /// The base of the external sign-in routes. <c>GET {ExternalPath}/{provider}</c> sends the user to the provider, and
+    /// <c>GET {ExternalPath}/{provider}/callback</c> is the redirect URI to register with it. Both are mapped when
+    /// <see cref="AppKitMcpOptions.ExternalProviders"/> names a provider. The login and consent pages may not be at
+    /// this path or under it.
+    /// </summary>
     public const string ExternalPath = "/oauth/external";
 
     /// <summary>
@@ -47,8 +52,10 @@ public static partial class AppKitMcpOAuthEndpoints
     /// authorize endpoint only sees requests from an allowed client with S256 PKCE, an allowed redirect URI, known
     /// scopes and the MCP resource. Without a valid flow cookie it sends the user to the login page with the whole
     /// request in <c>ReturnUrl</c>, and with one to the consent page. The consent path is an authorization endpoint
-    /// too, so OpenIddict checks the request again there before the user decides. The endpoints allow anonymous
-    /// users. Returns their group, so the host can add conventions such as <c>RequireRateLimiting</c>.
+    /// too, so OpenIddict checks the request again there before the user decides. With external providers it also
+    /// maps the start and callback routes under <see cref="ExternalPath"/>, and it fails when a named provider has
+    /// no registered sign-in or authorize URL. The endpoints allow anonymous users. Returns their group, so the host
+    /// can add conventions such as <c>RequireRateLimiting</c>.
     /// </summary>
     public static RouteGroupBuilder MapAppKitMcpOAuth(this IEndpointRouteBuilder endpoints)
     {
@@ -63,6 +70,12 @@ public static partial class AppKitMcpOAuthEndpoints
         if (options.PasswordSignIn)
         {
             group.MapPost(options.LoginPath, LoginAsync);
+        }
+
+        if (options.ExternalProviders.Count > 0)
+        {
+            group.MapGet(ExternalPath + "/{provider}", ExternalStart);
+            group.MapGet(ExternalPath + "/{provider}/callback", ExternalCallbackAsync);
         }
 
         group.MapGet(options.ConsentPath, ConsentPageAsync);

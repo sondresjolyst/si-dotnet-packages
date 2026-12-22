@@ -518,6 +518,8 @@ public sealed partial class LoginConsentTests
             "Claude can read the content. It cannot change, publish or delete anything.",
             texts.Fill(McpTexts.ConsentBodyReadOnly, ("client", "Claude")));
         Assert.Equal("Go back to the app and connect again.", texts[McpTexts.BadRequest]);
+        Assert.Equal("Sign in with GitHub", texts.Fill(McpTexts.ExternalButton, ("provider", "GitHub")));
+        Assert.Equal("Sign-in with GitHub was cancelled or did not work. Try again.", texts.Fill(McpTexts.ExternalFailed, ("provider", "GitHub")));
     }
 
     [Fact]
@@ -663,15 +665,17 @@ public sealed partial class LoginConsentTests
     [Fact]
     public async Task Login_page_without_password_sign_in_has_no_form_and_the_post_is_405()
     {
-        var (host, _) = await StartWithAdminAsync(o =>
-        {
-            o.PasswordSignIn = false;
-            o.ExternalProviders.Add("github");
-        });
-        await using var _host = host;
+        await using var host = await TestHost.StartAsync(
+            o =>
+            {
+                o.PasswordSignIn = false;
+                o.ExternalProviders.Add("test");
+            },
+            services: new FakeExternalProvider().Register);
         using var browser = host.CreateBrowser(English);
+        var url = NewAuthorizeUrl();
 
-        var page = await browser.GetAsync(LoginUrl(NewAuthorizeUrl()));
+        var page = await browser.GetAsync(LoginUrl(url));
         var post = await PostFormAsync(browser, "/oauth/login", [new("Email", TestHost.AdminEmail), new("Password", TestHost.Password)]);
 
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
@@ -680,6 +684,9 @@ public sealed partial class LoginConsentTests
         Assert.Contains("Sign in to localhost", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<form", html, StringComparison.Ordinal);
         Assert.DoesNotContain("type=\"password\"", html, StringComparison.Ordinal);
+        Assert.Contains(
+            "href=\"/oauth/external/test" + QueryString.Create("ReturnUrl", url) + "\">Sign in with Test</a>",
+            WebUtility.HtmlDecode(html), StringComparison.Ordinal);
         // Only the GET is mapped at the login path, so routing answers the POST with 405.
         Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
         Assert.False(SetsFlowCookie(post));

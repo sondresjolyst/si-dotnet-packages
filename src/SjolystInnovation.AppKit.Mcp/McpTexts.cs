@@ -20,6 +20,8 @@ internal sealed partial class McpTexts
     public const string LoginError = nameof(LoginError);
     public const string LoginLocked = nameof(LoginLocked);
     public const string LoginLockedOneMinute = nameof(LoginLockedOneMinute);
+    public const string ExternalButton = nameof(ExternalButton);
+    public const string ExternalFailed = nameof(ExternalFailed);
     public const string NotAllowedTitle = nameof(NotAllowedTitle);
     public const string NotAllowed = nameof(NotAllowed);
     public const string TwoFactorNotSupported = nameof(TwoFactorNotSupported);
@@ -42,6 +44,8 @@ internal sealed partial class McpTexts
         [LoginError] = "E-posten eller passordet er feil. Prøv igjen.",
         [LoginLocked] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter.",
         [LoginLockedOneMinute] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.",
+        [ExternalButton] = "Logg inn med {provider}",
+        [ExternalFailed] = "Innloggingen med {provider} ble avbrutt eller virket ikke. Prøv igjen.",
         [NotAllowedTitle] = "Ingen tilgang",
         [NotAllowed] = "Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto.",
         [TwoFactorNotSupported] = "Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}.",
@@ -65,6 +69,8 @@ internal sealed partial class McpTexts
         [LoginError] = "The email or password is wrong. Try again.",
         [LoginLocked] = "You entered the wrong password too many times. The account is locked for {minutes} minutes.",
         [LoginLockedOneMinute] = "You entered the wrong password too many times. The account is locked for 1 minute.",
+        [ExternalButton] = "Sign in with {provider}",
+        [ExternalFailed] = "Sign-in with {provider} was cancelled or did not work. Try again.",
         [NotAllowedTitle] = "No access",
         [NotAllowed] = "Your account cannot connect apps to {site}. Sign in with another account.",
         [TwoFactorNotSupported] = "Your account uses two-step sign-in. It cannot connect apps to {site}.",
