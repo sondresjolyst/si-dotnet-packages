@@ -19,7 +19,8 @@ public static class GitHubServiceCollectionExtensions
     /// <paramref name="newUser"/> makes the account of a person who signs in for the first time. The package then
     /// sets its user name and email and confirms the email. <paramref name="updateUser"/>, when set, runs on every
     /// successful sign-in, the first one included, and the package saves the user after it. Use it to keep fields
-    /// such as the GitHub login current after a rename on GitHub. It also registers an <see cref="IAppKitExternalAuthorizeUrl"/> for GitHub, <see cref="IGitHubUserTokens"/> and an
+    /// such as the GitHub login current after a rename on GitHub. It also registers an
+    /// <see cref="IAppKitExternalAuthorizeUrl"/> for GitHub, <see cref="IGitHubUserTokens"/> and an
     /// <see cref="ISignedOutHandler"/> that removes the user's GitHub tokens at sign-out.
     /// </summary>
     public static IServiceCollection AddAppKitGitHubSignIn<TUser>(this IServiceCollection services, IConfigurationSection section,
