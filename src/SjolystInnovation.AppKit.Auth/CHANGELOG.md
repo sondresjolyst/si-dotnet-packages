@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.4.0...SjolystInnovation.AppKit.Auth-v2.5.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** share external sign-in user checks with AppKit.Mcp ([#216](https://github.com/sondresjolyst/si-dotnet-packages/issues/216)) ([2ed265a](https://github.com/sondresjolyst/si-dotnet-packages/commit/2ed265abf30e8ecf8a4f1e8144a4e9b4624393b2)), closes [#207](https://github.com/sondresjolyst/si-dotnet-packages/issues/207)
+
 ## [2.4.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Auth-v2.3.0...SjolystInnovation.AppKit.Auth-v2.4.0) (2026-12-22)
 
 
