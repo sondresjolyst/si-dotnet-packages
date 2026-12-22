@@ -270,8 +270,8 @@ one of the sign-in. A host that starts the sign-in itself, such as the sign-in p
 
 The endpoint then checks the user. It runs `complete` only for a user who passed, right before it issues
 tokens. Store what belongs to the sign-in there, such as the provider's tokens, so a refused user gets
-nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens.
-`complete` is optional. A provider keeps no state between the two steps, so it may be registered with any
+nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens,
+unless the request was aborted. `complete` is optional. A provider keeps no state between the two steps, so it may be registered with any
 lifetime.
 
 | Code | When | Status |

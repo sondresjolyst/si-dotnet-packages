@@ -31,8 +31,8 @@ internal sealed class FakeExternalProvider(string provider = "test", string disp
 
     public bool CompletionThrows { get; set; }
 
-    /// <summary>When set, every completion throws an <see cref="OperationCanceledException"/>.</summary>
-    public bool CompletionCancels { get; set; }
+    /// <summary>When set, every completion runs it first, so a test can make the completion throw or wait.</summary>
+    public Func<CancellationToken, Task>? CompletionRuns { get; set; }
 
     /// <summary>When set, every exchange throws, as a provider whose token request fails might.</summary>
     public bool SignInThrows { get; set; }
@@ -67,12 +67,18 @@ internal sealed class FakeExternalProvider(string provider = "test", string disp
         }
 
         var user = User ?? throw new InvalidOperationException("The test set no user.");
-        return Task.FromResult(ExternalSignInResult<McpTestUser>.Success(user, (_, _) =>
+        return Task.FromResult(ExternalSignInResult<McpTestUser>.Success(user, async (_, token) =>
         {
             Interlocked.Increment(ref _completions);
-            return CompletionCancels ? throw new OperationCanceledException("The completion was cancelled.")
-                : CompletionThrows ? throw new InvalidOperationException("The completion failed.")
-                : Task.CompletedTask;
+            if (CompletionThrows)
+            {
+                throw new InvalidOperationException("The completion failed.");
+            }
+
+            if (CompletionRuns is { } runs)
+            {
+                await runs(token);
+            }
         }));
     }
 

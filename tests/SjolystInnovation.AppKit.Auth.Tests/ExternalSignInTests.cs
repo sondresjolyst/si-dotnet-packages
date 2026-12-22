@@ -30,12 +30,13 @@ public sealed class ExternalSignInTests : IAsyncDisposable
 
         public bool CompleteFails { get; set; }
 
-        public bool CompleteCancels { get; set; }
+        /// <summary>When set, the completion runs it first, so a test can make the completion throw or wait.</summary>
+        public Func<CancellationToken, Task>? CompleteRuns { get; set; }
 
         /// <summary>When set, runs before the answer, so a test can make the exchange throw or wait.</summary>
         public Func<CancellationToken, Task>? Before { get; set; }
 
-        // A success gets a completion that records the user, or throws when CompleteFails or CompleteCancels is set.
+        // A success gets a completion that records the user. It throws when CompleteFails is set or CompleteRuns throws.
         public async Task<ExternalSignInResult<IdentityTestUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken)
         {
             Received = request;
@@ -45,14 +46,13 @@ public sealed class ExternalSignInTests : IAsyncDisposable
             return answer.User is { } user ? ExternalSignInResult<IdentityTestUser>.Success(user, CompleteAsync) : answer;
         }
 
-        private Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
+        private async Task CompleteAsync(IdentityTestUser user, CancellationToken cancellationToken)
         {
             if (CompleteFails)
                 throw new InvalidOperationException("The provider could not store its tokens.");
-            if (CompleteCancels)
-                throw new OperationCanceledException("The completion was cancelled.");
+            if (CompleteRuns is { } runs)
+                await runs(cancellationToken);
             Completed = user;
-            return Task.CompletedTask;
         }
     }
 
@@ -278,22 +278,44 @@ public sealed class ExternalSignInTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_cancelled_completion_is_let_through()
+    public async Task A_completion_that_times_out_answers_400_externalSignInFailed()
     {
         await StartAsync();
         var user = await UserAsync();
         _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
-        _provider.CompleteCancels = true;
+        _provider.CompleteRuns = _ => throw new TaskCanceledException("The provider timed out.");
 
-        try
-        {
-            await PostAsync("github", ValidBody);
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        var response = await PostAsync("github", ValidBody);
 
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("externalSignInFailed", (await JsonAsync(response)).GetProperty("code").GetString());
+        Assert.Null(await _served.Task);
+        Assert.Equal(0, RefreshTokenCount());
+    }
+
+    [Fact]
+    public async Task A_completion_cancelled_with_the_request_is_let_through()
+    {
+        await StartAsync();
+        var user = await UserAsync();
+        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _provider.CompleteRuns = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var cancellation = new CancellationTokenSource();
+
+        var post = _client.PostAsJsonAsync("/api/auth/external/github", ValidBody, cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        // The client gave up on the request, so its call throws whatever the server does. The middleware shows what
+        // the endpoint let through.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => post);
         Assert.IsAssignableFrom<OperationCanceledException>(await _served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Null(_provider.Completed);
         Assert.Equal(0, RefreshTokenCount());
     }
 

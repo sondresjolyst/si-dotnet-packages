@@ -78,7 +78,7 @@ public sealed record ExternalSignInResult<TUser> where TUser : IdentityUser
     /// <summary>
     /// The person signed in as <paramref name="user"/>. The endpoint runs <paramref name="complete"/> after the user passed
     /// its checks, right before it issues tokens, so store what belongs to the sign-in there. If it throws, the endpoint
-    /// answers 400 <c>externalSignInFailed</c> and issues no tokens.
+    /// answers 400 <c>externalSignInFailed</c> and issues no tokens, unless the request was aborted.
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1000:Do not declare static members on generic types",
         Justification = "ExternalSignInResult<TUser>.Success reads best at the call site, and the type argument is inferred from the user.")]

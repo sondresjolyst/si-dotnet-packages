@@ -45,7 +45,8 @@ public static class ExternalSignInChecks
     /// <summary>
     /// Runs the completion of <paramref name="result"/>, if it has one, for its user. Returns null when there is no
     /// completion or it finished. Returns the exception when it threw one, and the host then refuses the sign-in. An
-    /// <see cref="OperationCanceledException"/> is not caught.
+    /// <see cref="OperationCanceledException"/> is returned the same way, unless <paramref name="cancellationToken"/>
+    /// is cancelled. Then it is not caught.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="result"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="result"/> is not a success.</exception>
@@ -76,7 +77,7 @@ public static class ExternalSignInChecks
             await complete(user, cancellationToken);
             return null;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return e;
         }

@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
@@ -446,20 +448,77 @@ public sealed partial class ExternalSignInTests
     }
 
     [Fact]
-    public async Task A_cancelled_completion_is_let_through()
+    public async Task A_completion_that_times_out_shows_the_failure_text()
     {
         await using var setup = await StartAsync();
-        setup.Provider.CompletionCancels = true;
+        setup.Provider.CompletionRuns = _ => throw new TaskCanceledException("The provider timed out.");
         using var browser = setup.Host.CreateBrowser("en");
         var state = await StartSignInAsync(browser, NewAuthorizeUrl());
 
-        // The host runs in Development, so the developer exception page answers the exception it let through.
         var response = await browser.GetAsync(CallbackUrl(state));
 
-        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
-        Assert.Contains(nameof(OperationCanceledException), await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(FailureText, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.False(SetsFlowCookie(response));
         Assert.Equal(1, setup.Provider.Completions);
+    }
+
+    [Fact]
+    public async Task A_completion_cancelled_with_the_request_is_let_through()
+    {
+        var served = new TaskCompletionSource<(Exception? Thrown, int Status)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var setup = await StartAsync(services: s => s.AddSingleton<IStartupFilter>(new RecordCallback(served)));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        setup.Provider.CompletionRuns = async token =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        using var browser = setup.Host.CreateBrowser("en");
+        var state = await StartSignInAsync(browser, NewAuthorizeUrl());
+        using var cancellation = new CancellationTokenSource();
+
+        var callback = browser.GetAsync(CallbackUrl(state), cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        // The browser gave up on the request, so its call throws whatever the server does. The recorder shows what
+        // the login page let through.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callback);
+        // The host runs in Development, and the developer exception page answers 499 for a cancellation that ends an
+        // aborted request. The login page would have answered 200 with the failure text.
+        Assert.Equal((null, StatusCodes.Status499ClientClosedRequest), await served.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    /// <summary>
+    /// Records how the request to the callback ended, outside the developer exception page: the exception it let through,
+    /// or else its status.
+    /// </summary>
+    private sealed class RecordCallback(TaskCompletionSource<(Exception? Thrown, int Status)> served) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, inner) =>
+            {
+                if (!context.Request.Path.Value!.EndsWith("/callback", StringComparison.Ordinal))
+                {
+                    await inner(context);
+                    return;
+                }
+
+                try
+                {
+                    await inner(context);
+                    served.TrySetResult((null, context.Response.StatusCode));
+                }
+                catch (Exception e)
+                {
+                    served.TrySetResult((e, 0));
+                    throw;
+                }
+            });
+            next(app);
+        };
     }
 
     [Fact]

@@ -127,12 +127,25 @@ public sealed class ExternalSignInChecksTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Complete_lets_a_cancellation_through()
+    public async Task Complete_lets_a_cancellation_of_its_token_through()
     {
-        var result = ExternalSignInResult<IdentityTestUser>.Success(new IdentityTestUser { Id = "u1" },
-            (_, _) => throw new OperationCanceledException());
+        using var cancellation = new CancellationTokenSource();
+        var result = ExternalSignInResult<IdentityTestUser>.Success(new IdentityTestUser { Id = "u1" }, async (_, token) =>
+        {
+            await cancellation.CancelAsync();
+            token.ThrowIfCancellationRequested();
+        });
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => ExternalSignInChecks.CompleteAsync(result, CancellationToken.None));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => ExternalSignInChecks.CompleteAsync(result, cancellation.Token));
+    }
+
+    [Fact]
+    public async Task Complete_returns_a_timeout_while_its_token_is_not_cancelled()
+    {
+        var thrown = new TaskCanceledException("The provider timed out.");
+        var result = ExternalSignInResult<IdentityTestUser>.Success(new IdentityTestUser { Id = "u1" }, (_, _) => throw thrown);
+
+        Assert.Same(thrown, await ExternalSignInChecks.CompleteAsync(result, CancellationToken.None));
     }
 
     [Fact]
