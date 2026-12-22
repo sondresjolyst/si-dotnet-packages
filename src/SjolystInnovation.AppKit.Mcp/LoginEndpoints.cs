@@ -14,6 +14,7 @@ using Microsoft.Extensions.Primitives;
 using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Abstractions;
 using OpenIddict.Server.AspNetCore;
+using SjolystInnovation.AppKit.Auth;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace SjolystInnovation.AppKit.Mcp;
@@ -80,8 +81,7 @@ public static partial class AppKitMcpOAuthEndpoints
             return McpPages.BadRequest(texts, SiteName(settings));
         }
 
-        return McpPages.Login(texts, SiteName(settings), http.Request.PathBase + settings.LoginPath, returnUrl!,
-            antiforgery.GetAndStoreTokens(http));
+        return LoginPageWith(http, settings, antiforgery, texts, returnUrl!);
     }
 
     private static async Task<IResult> LoginAsync(
@@ -109,9 +109,8 @@ public static partial class AppKitMcpOAuthEndpoints
             McpLoginOutcome.SignedIn => Results.Redirect(returnUrl!),
             McpLoginOutcome.NotAllowed => McpPages.NotAllowed(texts, site),
             McpLoginOutcome.TwoFactorEnabled => McpPages.TwoFactorNotSupported(texts, site),
-            _ => McpPages.Login(texts, site, http.Request.PathBase + settings.LoginPath, returnUrl!,
-                antiforgery.GetAndStoreTokens(http), email,
-                outcome == McpLoginOutcome.LockedOut ? texts.Locked : texts[McpTexts.LoginError]),
+            _ => LoginPageWith(http, settings, antiforgery, texts, returnUrl!,
+                outcome == McpLoginOutcome.LockedOut ? texts.Locked : texts[McpTexts.LoginError], email),
         };
     }
 
@@ -269,6 +268,12 @@ internal interface IMcpInteraction
     Task<McpLoginOutcome> PasswordSignInAsync(HttpContext http, string email, string password);
 
     /// <summary>
+    /// Signs in through <paramref name="provider"/>. A user who is locked out, may not sign in or may not connect is
+    /// refused before the provider's completion runs. After the completion, signs in to the flow cookie.
+    /// </summary>
+    Task<McpExternalOutcome> ExternalSignInAsync(HttpContext http, string provider, ExternalSignInRequest request);
+
+    /// <summary>
     /// The id of the user in the flow cookie, after the same checks as the token endpoint, or null. A cookie
     /// that fails them is removed.
     /// </summary>
@@ -288,7 +293,7 @@ internal sealed partial class McpInteraction<TUser>(
     IOpenIddictApplicationManager applications,
     IOpenIddictAuthorizationManager authorizations,
     ILogger<McpInteraction<TUser>> logger) : IMcpInteraction
-    where TUser : class
+    where TUser : IdentityUser
 {
     public async Task<McpLoginOutcome> PasswordSignInAsync(HttpContext http, string email, string password)
     {
@@ -329,6 +334,67 @@ internal sealed partial class McpInteraction<TUser>(
             return McpLoginOutcome.NotAllowed;
         }
 
+        await SignInFlowAsync(http, user).ConfigureAwait(false);
+        LogLogin(logger, "signed in");
+        return McpLoginOutcome.SignedIn;
+    }
+
+    public async Task<McpExternalOutcome> ExternalSignInAsync(HttpContext http, string provider, ExternalSignInRequest request)
+    {
+        var handler = http.RequestServices.GetServices<IAppKitExternalSignIn<TUser>>()
+            .First(p => string.Equals(p.Provider, provider, StringComparison.OrdinalIgnoreCase));
+        ExternalSignInResult<TUser> result;
+        try
+        {
+            result = await handler.SignInAsync(request, http.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
+        {
+            // The callback answers with the login page, so the state cookie it removes stays removed.
+            if (logger.IsEnabled(LogLevel.Warning))
+            {
+                LogProviderThrew(logger, provider, ex.GetType().Name);
+            }
+            return McpExternalOutcome.Failed;
+        }
+
+        if (result.User is not { } user)
+        {
+            LogExternal(logger, provider, "refused by the provider with " + result.ErrorCode);
+            return result.ErrorCode == AuthErrorCodes.NotAllowed ? McpExternalOutcome.NotAllowed : McpExternalOutcome.Failed;
+        }
+
+        // Any lockout counts here, as on Auth's own external sign-in, so the provider is no way around one.
+        var reason = await users.IsLockedOutAsync(user).ConfigureAwait(false) ? "locked out"
+            : !await signIn.CanSignInAsync(user).ConfigureAwait(false) ? "sign-in not allowed"
+            : await verifier.CheckAllowedAsync(user).ConfigureAwait(false);
+        if (reason is not null)
+        {
+            LogExternal(logger, provider, reason);
+            return McpExternalOutcome.NotAllowed;
+        }
+
+        if (result.Complete is { } complete)
+        {
+            try
+            {
+                await complete(user, http.RequestAborted).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                LogCompleteFailed(logger, ex, provider);
+                return McpExternalOutcome.Failed;
+            }
+        }
+
+        await SignInFlowAsync(http, user).ConfigureAwait(false);
+        LogExternal(logger, provider, "signed in");
+        return McpExternalOutcome.SignedIn;
+    }
+
+    /// <summary>Signs <paramref name="user"/> in to the flow cookie with the user id and, when the store keeps it, the security stamp.</summary>
+    private async Task SignInFlowAsync(HttpContext http, TUser user)
+    {
         var identity = new ClaimsIdentity(AppKitMcpOAuthEndpoints.FlowScheme);
         identity.AddClaim(new Claim(Claims.Subject, await users.GetUserIdAsync(user).ConfigureAwait(false)));
         if (users.SupportsUserSecurityStamp)
@@ -338,8 +404,6 @@ internal sealed partial class McpInteraction<TUser>(
         }
 
         await http.SignInAsync(AppKitMcpOAuthEndpoints.FlowScheme, new ClaimsPrincipal(identity)).ConfigureAwait(false);
-        LogLogin(logger, "signed in");
-        return McpLoginOutcome.SignedIn;
     }
 
     public async Task<string?> FlowUserAsync(HttpContext http)
@@ -405,6 +469,15 @@ internal sealed partial class McpInteraction<TUser>(
     [LoggerMessage(Level = LogLevel.Information, Message = "MCP login: {Outcome}")]
     private static partial void LogLogin(ILogger logger, string outcome);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "MCP login with {Provider}: {Outcome}")]
+    private static partial void LogExternal(ILogger logger, string provider, string outcome);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "MCP login with {Provider} failed: the provider threw {ExceptionType}")]
+    private static partial void LogProviderThrew(ILogger logger, string provider, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "MCP login with {Provider} could not be completed")]
+    private static partial void LogCompleteFailed(ILogger logger, Exception exception, string provider);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "MCP connect flow ended: {Reason}")]
     private static partial void LogFlowEnded(ILogger logger, string reason);
 }
@@ -419,7 +492,7 @@ internal interface IMcpStartupWork;
 /// is no dummy user, and the check is skipped.
 /// </summary>
 internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
-    where TUser : class
+    where TUser : IdentityUser
 {
     private readonly TUser? _user;
     private readonly string? _hash;
@@ -460,14 +533,15 @@ internal sealed class McpDummyPassword<TUser> : IMcpStartupWork
 
 /// <summary>
 /// The user checks shared by the token endpoint, the MCP endpoint and the login and consent pages: the user must
-/// exist, not be locked out for good, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> and, when the store keeps security
-/// stamps, still have the stamp the principal carries.
+/// exist, not be locked out for good, be active, have <see cref="AppKitMcpOptions.RequiredRole"/> unless
+/// <see cref="AppKitMcpOptions.AllowAnyActiveUser"/> is set and, when the store keeps security stamps, still have the stamp
+/// the principal carries.
 /// </summary>
 internal sealed class McpUserVerifier<TUser>(
     UserManager<TUser> users,
     McpUserCheckOptions<TUser> check,
     IOptions<AppKitMcpOptions> options)
-    where TUser : class
+    where TUser : IdentityUser
 {
     /// <summary>The user named by the principal's <c>sub</c>, or null and the reason it was refused.</summary>
     public async Task<(TUser? User, string? Reason)> CheckAsync(ClaimsPrincipal? principal)
@@ -507,10 +581,11 @@ internal sealed class McpUserVerifier<TUser>(
     }
 
     /// <summary>
-    /// Null when the user is not locked out for good, is active and has the required role, or else the reason.
+    /// Null when the user is not locked out for good, is active and has the required role, or else the reason. With
+    /// <see cref="AppKitMcpOptions.AllowAnyActiveUser"/> the role is not checked.
     /// Only a lockout that ends at <see cref="DateTimeOffset.MaxValue"/> counts. AppKit's account deletion sets it, and
-    /// an app that deactivates users with a lockout uses it too. A lockout after wrong passwords blocks only the password sign-in on the login page, so locking
-    /// the account from outside cannot end the user's connections.
+    /// an app that deactivates users with a lockout uses it too. A lockout after wrong passwords blocks only sign-in on
+    /// the login page, so locking the account from outside cannot end the user's connections.
     /// </summary>
     public async Task<string?> CheckAllowedAsync(TUser user)
     {
@@ -525,7 +600,8 @@ internal sealed class McpUserVerifier<TUser>(
             return "user not active";
         }
 
-        if (!await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
+        if (!options.Value.AllowAnyActiveUser
+            && !await users.IsInRoleAsync(user, options.Value.RequiredRole).ConfigureAwait(false))
         {
             return "user not in the required role";
         }
@@ -583,7 +659,7 @@ internal sealed class McpFlowCookieSetup(IHostEnvironment environment) : IConfig
 internal static class McpInteractionServices
 {
     public static void AddMcpInteraction<TUser>(this IServiceCollection services)
-        where TUser : class
+        where TUser : IdentityUser
     {
         services.AddAntiforgery();
         services.AddScoped<McpUserVerifier<TUser>>();

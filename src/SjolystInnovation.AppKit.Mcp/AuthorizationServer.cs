@@ -39,13 +39,23 @@ public static partial class AppKitMcpOAuthEndpoints
     public const string TokenPath = "/oauth/token";
 
     /// <summary>
+    /// The base of the external sign-in routes. <c>GET {ExternalPath}/{provider}</c> sends the user to the provider, and
+    /// <c>GET {ExternalPath}/{provider}/callback</c> is the redirect URI to register with it. Both are mapped when
+    /// <see cref="AppKitMcpOptions.ExternalProviders"/> names a provider. The login and consent pages may not be at
+    /// this path or under it.
+    /// </summary>
+    public const string ExternalPath = "/oauth/external";
+
+    /// <summary>
     /// Maps the authorize endpoint and the login and consent pages at <see cref="AppKitMcpOptions.LoginPath"/> and
     /// <see cref="AppKitMcpOptions.ConsentPath"/>. OpenIddict has already refused an invalid request, so the
     /// authorize endpoint only sees requests from an allowed client with S256 PKCE, an allowed redirect URI, known
     /// scopes and the MCP resource. Without a valid flow cookie it sends the user to the login page with the whole
     /// request in <c>ReturnUrl</c>, and with one to the consent page. The consent path is an authorization endpoint
-    /// too, so OpenIddict checks the request again there before the user decides. The endpoints allow anonymous
-    /// users. Returns their group, so the host can add conventions such as <c>RequireRateLimiting</c>.
+    /// too, so OpenIddict checks the request again there before the user decides. With external providers it also
+    /// maps the start and callback routes under <see cref="ExternalPath"/>, and it fails when a named provider has
+    /// no registered sign-in or authorize URL. The endpoints allow anonymous users. Returns their group, so the host
+    /// can add conventions such as <c>RequireRateLimiting</c>.
     /// </summary>
     public static RouteGroupBuilder MapAppKitMcpOAuth(this IEndpointRouteBuilder endpoints)
     {
@@ -57,7 +67,17 @@ public static partial class AppKitMcpOAuthEndpoints
         var group = endpoints.MapGroup("");
         group.AllowAnonymous().ExcludeFromDescription();
         group.MapGet(options.LoginPath, LoginPage);
-        group.MapPost(options.LoginPath, LoginAsync);
+        if (options.PasswordSignIn)
+        {
+            group.MapPost(options.LoginPath, LoginAsync);
+        }
+
+        if (options.ExternalProviders.Count > 0)
+        {
+            group.MapGet(ExternalPath + "/{provider}", ExternalStart);
+            group.MapGet(ExternalPath + "/{provider}/callback", ExternalCallbackAsync);
+        }
+
         group.MapGet(options.ConsentPath, ConsentPageAsync);
         group.MapPost(options.ConsentPath, ConsentAsync);
         group.MapMethods(AuthorizePath, [HttpMethods.Get, HttpMethods.Post], AuthorizeAsync);
@@ -108,12 +128,23 @@ internal sealed class McpServerOptionsSetup(IOptions<AppKitMcpOptions> mcp, IHos
     }
 }
 
-/// <summary>Runs <see cref="AppKitMcpOptions.Validate"/> for the current environment.</summary>
-internal sealed class McpOptionsValidator(IHostEnvironment environment) : IValidateOptions<AppKitMcpOptions>
+/// <summary>Whether <c>AddAppKitMcp</c> got an <c>isActive</c> check.</summary>
+internal sealed record McpActiveCheck(bool Present);
+
+/// <summary>
+/// Runs <see cref="AppKitMcpOptions.Validate"/> for the current environment. <see cref="AppKitMcpOptions.AllowAnyActiveUser"/>
+/// also needs the <c>isActive</c> check, since that check then decides alone who may connect.
+/// </summary>
+internal sealed class McpOptionsValidator(IHostEnvironment environment, McpActiveCheck active) : IValidateOptions<AppKitMcpOptions>
 {
     public ValidateOptionsResult Validate(string? name, AppKitMcpOptions options)
     {
-        var problems = AppKitMcpOptions.Validate(options, environment.IsDevelopment());
+        var problems = AppKitMcpOptions.Validate(options, environment.IsDevelopment()).ToList();
+        if (options.AllowAnyActiveUser && !active.Present)
+        {
+            problems.Add("AllowAnyActiveUser needs the isActive check passed to AddAppKitMcp.");
+        }
+
         return problems.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(problems);
     }
 }
@@ -461,7 +492,7 @@ internal sealed class McpUserCheckOptions<TUser>
 internal sealed partial class McpTokenUserCheck<TUser>(
     McpUserVerifier<TUser> verifier,
     ILogger<McpTokenUserCheck<TUser>> logger) : IOpenIddictServerHandler<HandleTokenRequestContext>
-    where TUser : class
+    where TUser : IdentityUser
 {
     public async ValueTask HandleAsync(HandleTokenRequestContext context)
     {

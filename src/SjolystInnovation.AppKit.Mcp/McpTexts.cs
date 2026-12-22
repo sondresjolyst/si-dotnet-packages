@@ -5,7 +5,8 @@ using Microsoft.AspNetCore.Http;
 namespace SjolystInnovation.AppKit.Mcp;
 
 /// <summary>
-/// The text on the sign-in and consent pages in Norwegian or English, picked from Accept-Language. A key in
+/// The text on the sign-in and consent pages in Norwegian or English, from <see cref="AppKitMcpOptions.Language"/> or
+/// else Accept-Language. A key in
 /// <see cref="AppKitMcpOptions.TextOverrides"/> replaces a text in both languages, and <c>no.</c> or <c>en.</c>
 /// before the key replaces it in one language only.
 /// </summary>
@@ -19,6 +20,8 @@ internal sealed partial class McpTexts
     public const string LoginError = nameof(LoginError);
     public const string LoginLocked = nameof(LoginLocked);
     public const string LoginLockedOneMinute = nameof(LoginLockedOneMinute);
+    public const string ExternalButton = nameof(ExternalButton);
+    public const string ExternalFailed = nameof(ExternalFailed);
     public const string NotAllowedTitle = nameof(NotAllowedTitle);
     public const string NotAllowed = nameof(NotAllowed);
     public const string TwoFactorNotSupported = nameof(TwoFactorNotSupported);
@@ -41,6 +44,8 @@ internal sealed partial class McpTexts
         [LoginError] = "E-posten eller passordet er feil. Prøv igjen.",
         [LoginLocked] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter.",
         [LoginLockedOneMinute] = "Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt.",
+        [ExternalButton] = "Logg inn med {provider}",
+        [ExternalFailed] = "Innloggingen med {provider} ble avbrutt eller virket ikke. Prøv igjen.",
         [NotAllowedTitle] = "Ingen tilgang",
         [NotAllowed] = "Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto.",
         [TwoFactorNotSupported] = "Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}.",
@@ -64,6 +69,8 @@ internal sealed partial class McpTexts
         [LoginError] = "The email or password is wrong. Try again.",
         [LoginLocked] = "You entered the wrong password too many times. The account is locked for {minutes} minutes.",
         [LoginLockedOneMinute] = "You entered the wrong password too many times. The account is locked for 1 minute.",
+        [ExternalButton] = "Sign in with {provider}",
+        [ExternalFailed] = "Sign-in with {provider} was cancelled or did not work. Try again.",
         [NotAllowedTitle] = "No access",
         [NotAllowed] = "Your account cannot connect apps to {site}. Sign in with another account.",
         [TwoFactorNotSupported] = "Your account uses two-step sign-in. It cannot connect apps to {site}.",
@@ -128,13 +135,14 @@ internal sealed partial class McpTexts
             : _texts[key];
 
     /// <summary>
-    /// The texts for the request's language. <c>{site}</c> is <paramref name="siteName"/> and <c>{minutes}</c> is
-    /// Identity's lockout time rounded up to whole minutes, at least 1, so a short lockout never reads as 0 minutes.
+    /// The texts in <see cref="AppKitMcpOptions.Language"/>, or the request's language when it is null. <c>{site}</c>
+    /// is <paramref name="siteName"/> and <c>{minutes}</c> is Identity's lockout time rounded up to whole minutes, at
+    /// least 1, so a short lockout never reads as 0 minutes.
     /// </summary>
     public static McpTexts For(HttpContext http, AppKitMcpOptions options, string siteName, TimeSpan lockout)
     {
         var minutes = Math.Max(1, (long)Math.Ceiling(lockout.TotalMinutes));
-        return new(PickLanguage(http.Request), options.TextOverrides,
+        return new(options.Language ?? PickLanguage(http.Request), options.TextOverrides,
             [("site", siteName), ("minutes", minutes.ToString(System.Globalization.CultureInfo.InvariantCulture))],
             minutes);
     }

@@ -36,7 +36,7 @@ internal sealed partial class McpBearerHandler<TUser>(
     UrlEncoder encoder,
     McpUserCheckCache cache)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, loggerFactory, encoder)
-    where TUser : class
+    where TUser : IdentityUser
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -219,7 +219,7 @@ internal static class McpResourceServerServices
     /// the app's JWT bearer leaves requests to the MCP endpoint unauthenticated instead of failing on the MCP token.
     /// </summary>
     public static void AddMcpResourceServer<TUser>(this IServiceCollection services)
-        where TUser : class
+        where TUser : IdentityUser
     {
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<McpUserCheckCache>();

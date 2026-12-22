@@ -109,13 +109,15 @@ internal sealed class TestHost : IAsyncDisposable
     /// <summary>
     /// Starts the host. <paramref name="endpoints"/> replaces the default <c>MapAppKitMcpOAuth()</c> call,
     /// so a test can map its own authorize endpoint. Tests pass extra services through <paramref name="services"/>.
+    /// <paramref name="pathBase"/>, when given, runs <c>UsePathBase</c> before routing.
     /// </summary>
     public static async Task<TestHost> StartAsync(
         Action<AppKitMcpOptions>? configure = null,
         Action<IServiceCollection>? services = null,
         Action<IEndpointRouteBuilder>? endpoints = null,
         string environment = "Development",
-        Func<McpTestUser, bool>? isActive = null)
+        Func<McpTestUser, bool>? isActive = null,
+        string? pathBase = null)
     {
         var db = await PostgresDb.CreateAsync();
         try
@@ -145,6 +147,11 @@ internal sealed class TestHost : IAsyncDisposable
             services?.Invoke(builder.Services);
 
             var app = builder.Build();
+            if (pathBase is not null)
+            {
+                app.UsePathBase(pathBase);
+            }
+
             app.UseRouting();
             app.UseAuthentication();
             app.UseAuthorization();

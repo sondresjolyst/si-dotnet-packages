@@ -52,7 +52,11 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | --- | --- |
 | `Issuer` | The public base URL of the authorization server. |
 | `ResourceUrl` | The public URL of the MCP endpoint. It must be https outside development. |
-| `RequiredRole` | The role a user needs to sign in through the server. |
+| `RequiredRole` | The role a user needs to sign in through the server. Must be empty when `AllowAnyActiveUser` is true. |
+| `AllowAnyActiveUser` | Lets every user who passes `isActive` connect, with no role. Defaults to false. Set it in code only. `AddAppKitMcp` resets a value from configuration to false, and start-up fails without `isActive`. |
+| `PasswordSignIn` | Whether the login page has the email and password form. Defaults to true. |
+| `ExternalProviders` | Names of the external sign-in providers the login page offers, such as `github`. Empty by default. With `PasswordSignIn` off, name at least one. |
+| `Language` | `en` or `no` fixes the language of the sign-in and consent pages. Defaults to null, so the browser decides. |
 | `AllowedClientHosts` | Hosts of client metadata documents that may identify a client. |
 | `AllowedRedirectUris` | Redirect URIs that may receive a code. Each must be https or loopback, with no fragment. A loopback http entry matches any port, see below. |
 | `AccessTokenLifetime` | Defaults to one hour. |
@@ -60,7 +64,7 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 | `StoredClientGrace` | How long a stored client may still refresh while its metadata document cannot be loaded. Defaults to 24 hours. |
 | `SigningCertificate`, `EncryptionCertificate` | Base64 PFX certificates. Both are required outside development. |
 | `SiteName` | The site name on the sign-in and consent pages. Defaults to the issuer's host. |
-| `LoginPath`, `ConsentPath` | Paths of the sign-in and consent pages. `ConsentPath` must be under `/oauth/`. |
+| `LoginPath`, `ConsentPath` | Paths of the sign-in and consent pages. `ConsentPath` must be under `/oauth/`. Neither may be at or under `/oauth/external`. |
 | `TextOverrides` | Replaces the text on those pages. See below. |
 
 `AppKitMcpOptions.Validate` returns a list of problems, or an empty list when the options are valid.
@@ -69,32 +73,65 @@ Call `AddAppKitAccounts` and `AddAppKitMcp` with the same `TContext`. The accoun
 
 `MapAppKitMcpOAuth` maps the authorize endpoint and two server-rendered pages:
 
-- `LoginPath` (default `/oauth/login`): the user signs in with email and password. Identity's lockout rules apply. Only a user with `RequiredRole` may go on.
+- `LoginPath` (default `/oauth/login`): the user signs in with email and password, or with a provider in `ExternalProviders`. Identity's lockout rules apply. Only a user with `RequiredRole` may go on, unless `AllowAnyActiveUser` is set. With `PasswordSignIn` off, the page has no form and the POST is not mapped.
 - `ConsentPath` (default `/oauth/consent`): the user sees which client wants to connect and where the answer goes, and approves or cancels.
 
-A lockout after wrong passwords blocks only the password sign-in on the login page. It does not end connections the user has already approved, so no one can cut a connection by locking the account from outside. The consent page, the token endpoint and the MCP endpoint refuse a locked out user only when the lockout ends at `DateTimeOffset.MaxValue`, which AppKit's account deletion sets. An app that deactivates users with a lockout must use that value too.
+An app without roles sets `AllowAnyActiveUser` in code and passes an `isActive` to `AddAppKitMcp`. That check then decides alone who may connect, here and on every later check.
+
+```csharp
+builder.Services.AddAppKitMcp<User, AppDbContext>(
+    builder.Configuration.GetSection("Mcp"),
+    o => o.AllowAnyActiveUser = true,
+    isActive: u => u.IsOwner);
+```
+
+The login page then still says "Use your admin account." by default. Replace it with the `LoginIntro` key in `TextOverrides`.
+
+A lockout after wrong passwords blocks only sign-in on the login page, with a password or a provider. It does not end connections the user has already approved, so no one can cut a connection by locking the account from outside. The consent page, the token endpoint and the MCP endpoint refuse a locked out user only when the lockout ends at `DateTimeOffset.MaxValue`, which AppKit's account deletion sets. An app that deactivates users with a lockout must use that value too.
 
 Between the two, the cookie scheme `AppKitMcp.Flow` holds the user id and security stamp for 15 minutes. It is sent only to paths under `/oauth`. Both forms have antiforgery tokens. Call `MapAppKitMcpOAuth` after `UseAuthentication()`.
 
-`MapAppKitMcpOAuth` returns the group that holds the authorize endpoint and both pages. The group allows anonymous users, so a fallback authorization policy does not block them. Add conventions to it, such as rate limiting:
+`MapAppKitMcpOAuth` returns the group that holds the authorize endpoint, both pages and the external sign-in routes. The group allows anonymous users, so a fallback authorization policy does not block them. Add conventions to it, such as rate limiting:
 
 ```csharp
 app.MapAppKitMcpOAuth().RequireRateLimiting("mcp-oauth");
 ```
 
-OpenIddict answers `/oauth/token` and the metadata endpoints inside `UseAuthentication()`, before endpoint routing runs them. A convention on the group does not reach them. `RequireRateLimiting` on the group covers the sign-in page, the consent page and the authorize endpoint, and only when `UseRateLimiter()` runs before `UseAuthentication()`. To limit `/oauth/token`, add a rate limiter rule that matches on the request path.
+OpenIddict answers `/oauth/token` and the metadata endpoints inside `UseAuthentication()`, before endpoint routing runs them. A convention on the group does not reach them. `RequireRateLimiting` on the group covers the sign-in page, the consent page, the authorize endpoint and the external sign-in routes, and only when `UseRateLimiter()` runs before `UseAuthentication()`. To limit `/oauth/token`, add a rate limiter rule that matches on the request path.
 
 A request must ask for `content:read`, because the MCP endpoint needs it. A request without it is refused with `invalid_scope`, even when it asks for `content:write`.
 
+### External providers
+
+The login page shows one link per provider in `ExternalProviders`, above the password form when both show. Each provider needs an `IAppKitExternalSignIn<TUser>` and an `IAppKitExternalAuthorizeUrl` with the same `Provider`, or `MapAppKitMcpOAuth` throws. AppKit.GitHub registers both:
+
+```csharp
+builder.Services.AddAppKitGitHubSignIn(builder.Configuration.GetSection("GitHub"), User.FromGitHub);
+builder.Services.AddAppKitMcp<User, AppDbContext>(builder.Configuration.GetSection("Mcp"), o =>
+{
+    o.PasswordSignIn = false;
+    o.ExternalProviders.Add(GitHubSignIn.ProviderName);
+}, isActive: IsActive);
+```
+
+`MapAppKitMcpOAuth` then maps two routes in its group:
+
+- `GET /oauth/external/{provider}`: sends the user to the provider with a new state and an S256 code challenge.
+- `GET /oauth/external/{provider}/callback`: the provider sends the user back here. Register `{issuer origin}{PathBase}/oauth/external/{provider}/callback` as the callback URL with the provider.
+
+A provider not in `ExternalProviders` answers 404. The state, the code verifier and the return URL wait in the cookie `.AppKitMcp.External` for 10 minutes, protected with Data Protection. It is HttpOnly, SameSite Lax, Secure outside development and on https in development, and sent only to paths under `/oauth/external`. The callback removes it, so a state works once. A wrong, missing or expired state gets the bad request page, and the provider never sees the code. The callback then checks the user: no lockout of any kind, `SignInManager.CanSignInAsync` allows the sign-in, the user is active and has `RequiredRole` unless `AllowAnyActiveUser` is set. Only then does it run the provider's completion. A refused user sees the no access page. When the user cancels at the provider, or the provider or the completion fails, the login page shows again with `ExternalFailed`. After a sign-in the flow cookie is set and the consent page follows as with a password.
+
+In the rate limit rules of AppKit.Hosting, the endpoint `GET:/oauth/external/*` covers both routes.
+
 ### Two-step sign-in
 
-The pages have no second step. An account with two-step sign-in turned on (`UserManager.GetTwoFactorEnabledAsync`) cannot connect a client. After a correct password it sees a page that says so, and it gets no flow cookie. Use an admin account without two-step sign-in to connect.
+The password sign-in has no second step. An account with two-step sign-in turned on (`UserManager.GetTwoFactorEnabledAsync`) cannot connect a client with its password. After a correct password it sees a page that says so, and it gets no flow cookie. Such an account can still connect through an external provider. The provider then does the sign-in, with its own second step if it has one.
 
-The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise.
+The pages are Norwegian when the browser prefers `nb`, `nn` or `no`, and English otherwise. Set `Language` to `en` or `no` to use one language whatever the browser prefers.
 
 ### Text overrides
 
-A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` rounded up to whole minutes, at least 1, `{client}` is the client's name and `{host}` is the host the user returns to.
+A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.` before the key to replace it in one language only, such as `en.LoginTitle`. `{site}` is the site name, `{minutes}` is Identity's `Lockout.DefaultLockoutTimeSpan` rounded up to whole minutes, at least 1, `{client}` is the client's name, `{host}` is the host the user returns to and `{provider}` is the provider's display name, such as GitHub.
 
 | Key | Norwegian default |
 | --- | --- |
@@ -106,6 +143,8 @@ A key in `TextOverrides` replaces that text in both languages. Put `no.` or `en.
 | `LoginError` | E-posten eller passordet er feil. Prøv igjen. |
 | `LoginLocked` | Du har skrevet feil passord for mange ganger. Kontoen er låst i {minutes} minutter. |
 | `LoginLockedOneMinute` | Du har skrevet feil passord for mange ganger. Kontoen er låst i 1 minutt. |
+| `ExternalButton` | Logg inn med {provider} |
+| `ExternalFailed` | Innloggingen med {provider} ble avbrutt eller virket ikke. Prøv igjen. |
 | `NotAllowedTitle` | Ingen tilgang |
 | `NotAllowed` | Kontoen din kan ikke koble apper til {site}. Logg inn med en annen konto. |
 | `TwoFactorNotSupported` | Kontoen din bruker totrinnsinnlogging. Den kan ikke koble apper til {site}. |
@@ -205,7 +244,7 @@ A request to the endpoint needs an access token from this server:
 - The token must be valid, signed by this server, and its audience must be `ResourceUrl`. The app's own JWTs are refused.
 - The token and its connection must not be revoked. This is checked in the database on every request, so a revoke takes effect at once.
 - The token must have `content:read`, or the answer is 403.
-- The user must still exist, not be locked out for good, be active and have `RequiredRole`, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
+- The user must still exist, not be locked out for good, be active and have `RequiredRole` unless `AllowAnyActiveUser` is set, and the security stamp must not have changed since the connection was approved. The access token holds a SHA-256 hash of the stamp, not the stamp. This check is cached for one minute per user, so a removed role, a deactivated account or a password change stops the token within a minute.
 
 Without a valid token the answer is 401 with `WWW-Authenticate: Bearer resource_metadata="<resource origin>/.well-known/oauth-protected-resource<resource path>"`. That document (RFC 9728) has `resource` equal to `ResourceUrl` and one `authorization_servers` entry equal to the issuer.
 

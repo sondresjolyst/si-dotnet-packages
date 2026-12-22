@@ -18,8 +18,8 @@ internal static class McpPages
     private static string E(string? value) => s_encoder.Encode(value ?? "");
 
     public static McpPageResult Login(
-        McpTexts texts, string siteName, string action, string returnUrl, AntiforgeryTokenSet tokens,
-        string? email = null, string? error = null)
+        McpTexts texts, string siteName, string action, string returnUrl, IReadOnlyList<McpProviderLink> providers,
+        AntiforgeryTokenSet? tokens, string? email = null, string? error = null)
     {
         var body = new StringBuilder();
         body.Append("<h1>").Append(E(texts[McpTexts.LoginTitle])).Append("</h1>")
@@ -27,6 +27,25 @@ internal static class McpPages
         if (error is not null)
         {
             body.Append("<p class=\"error\" role=\"alert\">").Append(E(error)).Append("</p>");
+        }
+
+        // One link per provider, above the password form when both show.
+        if (providers.Count > 0)
+        {
+            body.Append("<div class=\"providers\">");
+            foreach (var provider in providers)
+            {
+                body.Append("<a class=\"button primary\" href=\"").Append(E(provider.Href)).Append("\">")
+                    .Append(E(provider.Text)).Append("</a>");
+            }
+
+            body.Append("</div>");
+        }
+
+        // Without password sign-in there are no tokens and no form.
+        if (tokens is null)
+        {
+            return new McpPageResult(StatusCodes.Status200OK, Document(texts, siteName, texts[McpTexts.LoginTitle], body));
         }
 
         body.Append("<form method=\"post\" action=\"").Append(E(action)).Append("\">");
@@ -115,9 +134,12 @@ internal static class McpPages
         + "input{display:block;width:100%;margin:0 0 16px;padding:10px 12px;font:inherit;color:inherit;"
         + "background:var(--card);border:1px solid var(--line);border-radius:8px}"
         + "input:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
-        + "button{width:100%;min-height:44px;padding:10px 16px;font:inherit;font-weight:600;cursor:pointer;"
+        + "button,.button{width:100%;min-height:44px;padding:10px 16px;font:inherit;font-weight:600;cursor:pointer;"
         + "color:var(--text);background:transparent;border:1px solid var(--line);border-radius:8px}"
-        + "button.primary{color:var(--accent-text);background:var(--accent);border-color:var(--accent)}"
+        + ".button{display:flex;align-items:center;justify-content:center;text-decoration:none}"
+        + ".button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
+        + ".primary{color:var(--accent-text);background:var(--accent);border-color:var(--accent)}"
+        + ".providers{display:flex;flex-direction:column;gap:12px;margin:0 0 24px}"
         + ".buttons{display:flex;flex-wrap:wrap-reverse;gap:12px;margin-top:8px}.buttons button{flex:1 1 10rem}";
 }
 

@@ -518,6 +518,8 @@ public sealed partial class LoginConsentTests
             "Claude can read the content. It cannot change, publish or delete anything.",
             texts.Fill(McpTexts.ConsentBodyReadOnly, ("client", "Claude")));
         Assert.Equal("Go back to the app and connect again.", texts[McpTexts.BadRequest]);
+        Assert.Equal("Sign in with GitHub", texts.Fill(McpTexts.ExternalButton, ("provider", "GitHub")));
+        Assert.Equal("Sign-in with GitHub was cancelled or did not work. Try again.", texts.Fill(McpTexts.ExternalFailed, ("provider", "GitHub")));
     }
 
     [Fact]
@@ -611,6 +613,96 @@ public sealed partial class LoginConsentTests
         options.LoginPath = path;
 
         Assert.Empty(AppKitMcpOptions.Validate(options, isDevelopment: true));
+    }
+
+    [Theory]
+    [InlineData("LoginPath", "/oauth/external")]
+    [InlineData("LoginPath", "/oauth/External/github")]
+    [InlineData("ConsentPath", "/oauth/external")]
+    [InlineData("ConsentPath", "/oauth/external/github/callback")]
+    public void A_login_or_consent_path_at_or_under_the_external_path_is_refused(string option, string path)
+    {
+        var options = AppKitMcpOptionsTests.Valid();
+        if (option == "LoginPath")
+        {
+            options.LoginPath = path;
+        }
+        else
+        {
+            options.ConsentPath = path;
+        }
+
+        Assert.Contains(AppKitMcpOptions.Validate(options, isDevelopment: true), p => p.StartsWith(option, StringComparison.Ordinal));
+    }
+
+    // ---- Sign-in options ----
+
+    [Fact]
+    public async Task Any_active_user_may_connect_when_AllowAnyActiveUser_is_set()
+    {
+        await using var host = await ResourceHost.StartAsync(
+            o =>
+            {
+                o.RequiredRole = "";
+                o.AllowAnyActiveUser = true;
+            },
+            isActive: u => !u.Disabled);
+        var userId = await host.CreateUserAsync(TestHost.AdminEmail);
+
+        var (access, _) = await ResourceHost.ConnectAsync(host);
+        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
+
+        await host.ChangeUserAsync(userId, (users, user) =>
+        {
+            user.Disabled = true;
+            return users.UpdateAsync(user);
+        });
+        host.Time.Advance(TimeSpan.FromSeconds(61));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_page_without_password_sign_in_has_no_form_and_the_post_is_405()
+    {
+        await using var host = await TestHost.StartAsync(
+            o =>
+            {
+                o.PasswordSignIn = false;
+                o.ExternalProviders.Add("test");
+            },
+            services: new FakeExternalProvider().Register);
+        using var browser = host.CreateBrowser(English);
+        var url = NewAuthorizeUrl();
+
+        var page = await browser.GetAsync(LoginUrl(url));
+        var post = await PostFormAsync(browser, "/oauth/login", [new("Email", TestHost.AdminEmail), new("Password", TestHost.Password)]);
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        AssertStrictPage(page);
+        var html = await page.Content.ReadAsStringAsync();
+        Assert.Contains("Sign in to localhost", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<form", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("type=\"password\"", html, StringComparison.Ordinal);
+        Assert.Contains(
+            "href=\"/oauth/external/test" + QueryString.Create("ReturnUrl", url) + "\">Sign in with Test</a>",
+            WebUtility.HtmlDecode(html), StringComparison.Ordinal);
+        // Only the GET is mapped at the login path, so routing answers the POST with 405.
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+        Assert.False(SetsFlowCookie(post));
+    }
+
+    [Fact]
+    public async Task A_fixed_language_ignores_the_browser()
+    {
+        await using var host = await TestHost.StartAsync(o => o.Language = "en");
+        using var browser = host.CreateBrowser(Norwegian);
+
+        var html = await (await browser.GetAsync(LoginUrl(NewAuthorizeUrl()))).Content.ReadAsStringAsync();
+
+        Assert.Contains("<html lang=\"en\">", html, StringComparison.Ordinal);
+        Assert.Contains("Sign in to localhost", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Logg inn", html, StringComparison.Ordinal);
     }
 
     // ---- Consent ----

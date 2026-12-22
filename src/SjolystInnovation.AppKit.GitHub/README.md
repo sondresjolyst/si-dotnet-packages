@@ -41,6 +41,11 @@ app.MapAppKitAuth<AppUser, AppDbContext>()
 The endpoint is `POST /api/auth/external/github` with the body `{ code, codeVerifier, redirectUri }`. It
 answers `{ token, refreshToken }` like the login endpoint.
 
+The package also registers an `IAppKitExternalAuthorizeUrl` for GitHub. It builds the authorize URL
+for the sign-in page of AppKit.Mcp.
+Apps that use that sign-in page also add `{issuer origin}{PathBase}/oauth/external/github/callback` as a callback URL of the GitHub App.
+Otherwise GitHub refuses the redirect.
+
 When people sign in to your app only with GitHub, map the auth endpoints with `o => o.PasswordSignIn = false`.
 The password endpoints are then left out, and the app needs no `IAuthEmails<TUser>`.
 
