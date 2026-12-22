@@ -88,15 +88,6 @@ jobs:
 
       - name: Pack
         run: |
-          dotnet pack src/SjolystInnovation.AppKit.AdminStats --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Auth --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Consent --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Email --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Hosting --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Mcp --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Pdf --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.SiteSettings --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Storage --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Storage.Images --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.VatThreshold --configuration Release --no-build --output artifacts
-          dotnet pack src/SjolystInnovation.AppKit.Vipps --configuration Release --no-build --output artifacts
+          for project in src/*/; do
+            dotnet pack "$project" --configuration Release --no-build --output artifacts
+          done
