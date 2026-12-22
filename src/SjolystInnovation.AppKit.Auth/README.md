@@ -263,6 +263,10 @@ creates their account, and returns `ExternalSignInResult<TUser>.Success(user, co
 returns `ExternalSignInResult<TUser>.Failure(errorCode, status)`, and the endpoint answers that code and
 status. The status must be from 400 to 599.
 
+A provider can also register `IAppKitExternalAuthorizeUrl`. It builds the provider's authorize URL from
+an `ExternalAuthorizeRequest` (redirect URI, state and S256 code challenge), and its `Provider` matches the
+one of the sign-in. A host that starts the sign-in itself, such as the sign-in page of AppKit.Mcp, uses it.
+
 The endpoint then checks the user. It runs `complete` only for a user who passed, right before it issues
 tokens. Store what belongs to the sign-in there, such as the provider's tokens, so a refused user gets
 nothing stored. If `complete` throws, the endpoint answers `400 externalSignInFailed` and issues no tokens.

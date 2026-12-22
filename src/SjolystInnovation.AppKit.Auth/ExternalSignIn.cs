@@ -27,6 +27,28 @@ public interface IAppKitExternalSignIn<TUser> where TUser : IdentityUser
     Task<ExternalSignInResult<TUser>> SignInAsync(ExternalSignInRequest request, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Builds the URL that sends a person to an outside provider to sign in. A host that runs the sign-in itself, such as
+/// the sign-in page of AppKit.Mcp, uses it to start the flow. The challenge method is always S256.
+/// </summary>
+public interface IAppKitExternalAuthorizeUrl
+{
+    /// <summary>The name of the provider. It matches <see cref="IAppKitExternalSignIn{TUser}.Provider"/>, ignoring case.</summary>
+    string Provider { get; }
+
+    /// <summary>The name shown to people, such as <c>GitHub</c>.</summary>
+    string DisplayName { get; }
+
+    /// <summary>Builds the provider's authorize URL for <paramref name="request"/>.</summary>
+    Uri Build(ExternalAuthorizeRequest request);
+}
+
+/// <summary>What the provider needs to start a sign-in.</summary>
+/// <param name="RedirectUri">Where the provider sends the person back with the code.</param>
+/// <param name="State">The CSRF value the provider returns unchanged.</param>
+/// <param name="CodeChallenge">The S256 PKCE challenge for the code verifier.</param>
+public sealed record ExternalAuthorizeRequest(string RedirectUri, string State, string CodeChallenge);
+
 /// <summary>What the client sent to sign in with a provider.</summary>
 /// <param name="Code">The code the provider gave the client.</param>
 /// <param name="CodeVerifier">The PKCE verifier for the code, if the client used PKCE.</param>
