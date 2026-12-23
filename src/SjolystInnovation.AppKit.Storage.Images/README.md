@@ -160,8 +160,10 @@ deleted again.
 
 `DeleteOrphansAsync` checks the references and deletes the rows in one transaction. On PostgreSQL it
 locks the candidate image rows first. A reference that another request saves at the same time then
-either keeps its image, or fails with a foreign key violation once the image is gone. Other databases
-get the transaction without the lock, so the guard against concurrent saves needs PostgreSQL.
+either keeps its image, or fails with a foreign key violation once the image is gone. A deadlock with
+such a save ends the attempt, and the cleanup tries again up to three times in all. On SQLite the
+transaction takes the database write lock, which keeps other saves out until the cleanup commits.
+Other server databases get the transaction without a lock.
 
 `DeleteOrphansAsync` does not support owned EF types that reference `ContentImage`. It throws
 `NotSupportedException` for them.

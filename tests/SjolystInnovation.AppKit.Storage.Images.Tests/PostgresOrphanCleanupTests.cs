@@ -95,4 +95,41 @@ public class PostgresOrphanCleanupTests
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
         Assert.Empty(app.Files());
     }
+    [Fact]
+    public async Task A_cleanup_that_PostgreSQL_ends_in_a_deadlock_tries_again_and_keeps_both_images()
+    {
+        await using var pg = await PostgresDb.CreateAsync();
+        // The cleanup checks for a deadlock first and so is the session PostgreSQL ends. The other save
+        // waits much longer before it checks.
+        await using (var setup = new NpgsqlConnection(pg.ConnectionString))
+        {
+            await setup.OpenAsync();
+            var name = new NpgsqlConnectionStringBuilder(pg.ConnectionString).Database;
+            await using var command = new NpgsqlCommand($"ALTER DATABASE \"{name}\" SET deadlock_timeout = '2s'", setup);
+            await command.ExecuteNonQueryAsync();
+        }
+        await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
+        await CreateAsync(app);
+        await CreateAsync(app);
+        // The cleanup locks the rows in key order, so it holds the first and waits for the second.
+        var ids = await app.WithDbAsync(db => db.Database.SqlQueryRaw<string>("SELECT \"Id\" AS \"Value\" FROM \"ContentImages\" ORDER BY \"Id\"").ToListAsync());
+        var (first, second) = (ids[0], ids[1]);
+        await using var other = Open(pg);
+        await using var transaction = await other.Database.BeginTransactionAsync();
+        await other.Database.ExecuteSqlRawAsync("SET deadlock_timeout = '1min'");
+        other.RecipeSteps.Add(new RecipeStep { ContentImageId = second });
+        await other.SaveChangesAsync();
+
+        var cleanup = app.WithServiceAsync((images, _) => images.DeleteOrphansAsync([first, second]));
+        await WaitForLockAsync(pg, cleanup);
+        other.RecipeSteps.Add(new RecipeStep { ContentImageId = first });
+        await other.SaveChangesAsync().WaitAsync(Timeout);
+        await transaction.CommitAsync();
+
+        Assert.Equal(0, await cleanup.WaitAsync(Timeout));
+        Assert.Equal(2, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        Assert.Equal(10, app.Files().Length);
+        var referenced = await app.WithDbAsync(db => db.RecipeSteps.Select(s => s.ContentImageId!).ToListAsync());
+        Assert.Equal(ids, referenced.Order(StringComparer.Ordinal));
+    }
 }
