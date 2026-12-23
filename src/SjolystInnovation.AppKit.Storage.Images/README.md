@@ -155,13 +155,19 @@ deleted again.
 - `DeleteOrphansAsync` takes the ids of images that may have lost their last reference and deletes the
   ones that no row references. It checks every foreign key to `ContentImage` in your model, apart from
   the renditions' own, so a new table that references images needs no change here. Call it after
-  saving the change that dropped the references.
+  the change that dropped the references is committed. It throws `InvalidOperationException` inside
+  an open transaction, because it deletes the files once its own commit succeeds.
+
+`DeleteOrphansAsync` checks the references and deletes the rows in one transaction. On PostgreSQL it
+locks the candidate image rows first. A reference that another request saves at the same time then
+either keeps its image, or fails with a foreign key violation once the image is gone. A deadlock with
+such a save ends the attempt, and the cleanup makes up to three attempts. On SQLite the transaction
+takes the database write lock, so another save waits for the busy timeout and then fails with
+SQLITE_BUSY.
+Other server databases get the transaction without a lock.
 
 `DeleteOrphansAsync` does not support owned EF types that reference `ContentImage`. It throws
-`NotSupportedException` for them. It also checks the references first and deletes after, in separate
-queries. A reference that another request adds between the check and the delete can lose its image.
-That window is acceptable when a single admin edits the content, but not when many users add
-references at once.
+`NotSupportedException` for them.
 
 ## Storage usage
 

@@ -100,6 +100,45 @@ public class ContentImageServiceTests
     }
 
     [Fact]
+    public async Task A_retry_after_a_deadlock_does_not_delete_an_image_that_gained_a_reference_meanwhile()
+    {
+        var deadlock = new DeadlockOnFirstSave();
+        await using var app = await TestApp.StartAsync(interceptor: deadlock);
+        var image = await CreateAsync(app, TestImages.Png(10, 10));
+        deadlock.ImageId = image.Id;
+
+        var deleted = await app.WithServiceAsync(async (images, db) =>
+        {
+            var count = await images.DeleteOrphansAsync([image.Id]);
+            // The caller's next save must not carry a delete left over from the failed attempt.
+            await db.SaveChangesAsync();
+            return count;
+        });
+
+        Assert.Equal(0, deleted);
+        Assert.True(deadlock.Failed);
+        Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        Assert.Equal(image.Id, await app.WithDbAsync(db => db.RecipeSteps.Select(s => s.ContentImageId).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task DeleteOrphans_refuses_to_run_inside_an_open_transaction_and_keeps_the_files()
+    {
+        await using var app = await TestApp.StartAsync();
+        var image = await CreateAsync(app, TestImages.Png(800, 400));
+
+        await app.WithServiceAsync(async (images, db) =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => images.DeleteOrphansAsync([image.Id]));
+            return 0;
+        });
+
+        Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        Assert.Equal(5, app.Files().Length);
+    }
+
+    [Fact]
     public async Task DeleteOrphans_ignores_an_empty_candidate_list()
     {
         await using var app = await TestApp.StartAsync();

@@ -1,6 +1,10 @@
+using System.Data;
+using System.Data.Common;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -74,11 +78,17 @@ public interface IContentImageService
     /// <summary>
     /// Deletes the images among <paramref name="ids"/> that no row references any more. Every foreign key
     /// to <see cref="ContentImage"/> in your model counts, apart from the renditions' own. Call it after
-    /// saving the change that dropped the references.
+    /// the change that dropped the references is saved and committed. The check and the delete run in one
+    /// transaction. On PostgreSQL the candidate rows are locked first, so a reference that another request
+    /// saves at the same time either keeps its image or fails on its foreign key. On SQLite the transaction
+    /// takes the write lock, so another save waits for the busy timeout and then fails with SQLITE_BUSY.
+    /// Other server databases get the transaction without a lock. The files are deleted after the commit.
     /// </summary>
     /// <param name="ids">The ids of images that may have lost their last reference.</param>
     /// <param name="cancellationToken">A token that cancels the cleanup.</param>
     /// <returns>The number of images deleted.</returns>
+    /// <exception cref="InvalidOperationException">When the context has a transaction open.</exception>
+    /// <exception cref="NotSupportedException">When an owned type references <see cref="ContentImage"/>.</exception>
     Task<int> DeleteOrphansAsync(IEnumerable<string> ids, CancellationToken cancellationToken = default);
 }
 
@@ -152,6 +162,10 @@ internal sealed class ContentImageService<TContext>(
     VariantBackfill backfill) : IContentImageService
     where TContext : DbContext
 {
+    private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
+    private const string DeadlockDetected = "40P01";
+    private const int MaxDeadlockAttempts = 3;
+
     private static readonly MethodInfo ReferencedMethod =
         typeof(ContentImageService<TContext>).GetMethod(nameof(ReferencedAsync), BindingFlags.NonPublic | BindingFlags.Static)!;
 
@@ -216,36 +230,144 @@ internal sealed class ContentImageService<TContext>(
         var candidates = ids.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToList();
         if (candidates.Count == 0)
             return 0;
+        // The files go once the rows are committed. Inside the caller's transaction they would go before
+        // that commit, and a rollback would leave rows whose files are gone.
+        if (db.Database.CurrentTransaction is not null || System.Transactions.Transaction.Current is not null)
+            throw new InvalidOperationException("DeleteOrphansAsync cannot run inside an open transaction. Call it after the commit.");
 
-        var referenced = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var foreignKey in ReferencingForeignKeys(db.Model))
+        var foreignKeys = ReferencingForeignKeys(db.Model).ToList();
+        // The files of every image an attempt tried to delete. A later attempt deletes those files too
+        // when the row is gone, as after a commit whose reply never arrived.
+        var tried = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var (deleted, paths) = await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
-            var dependent = foreignKey.DeclaringEntityType;
-            var property = foreignKey.Properties.Single().Name;
-            var query = (Task<List<string>>)ReferencedMethod.MakeGenericMethod(dependent.ClrType)
-                .Invoke(null, [db, dependent, property, candidates, cancellationToken])!;
-            referenced.UnionWith(await query);
-        }
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await DeleteOrphansOnceAsync(candidates, foreignKeys, tried, ct);
+                }
+                catch (Exception ex) when (attempt < MaxDeadlockAttempts && IsDeadlock(ex))
+                {
+                    // PostgreSQL ended this attempt to break a deadlock with another save. The rows are
+                    // locked again from the start.
+                }
+            }
+        }, cancellationToken);
 
-        var orphanIds = candidates.Where(id => !referenced.Contains(id)).ToList();
-        if (orphanIds.Count == 0)
-            return 0;
-        var orphans = await db.Set<ContentImage>()
-            .Include(i => i.Variants)
-            .Where(i => orphanIds.Contains(i.Id))
-            .ToListAsync(cancellationToken);
-        if (orphans.Count == 0)
-            return 0;
-
-        // Rows first: a failure here leaves the files in place, which the next cleanup picks up. Deleting
+        // Rows first: a failure above leaves the files in place, which the next cleanup picks up. Deleting
         // the files first would leave rows that point at nothing.
-        var paths = orphans.SelectMany(i => i.Variants.Select(v => v.StoredPath).Append(i.StoredPath)).ToList();
-        db.Set<ContentImage>().RemoveRange(orphans);
-        await db.SaveChangesAsync(cancellationToken);
         foreach (var path in paths)
             await store.DeleteAsync(path, CancellationToken.None);
-        return orphans.Count;
+        return deleted;
     }
+
+    /// <summary>
+    /// One attempt at the cleanup in its own transaction. Returns the number of images deleted and the files
+    /// to delete after the commit.
+    /// </summary>
+    private async Task<(int Deleted, List<string> Paths)> DeleteOrphansOnceAsync(
+        List<string> candidates, List<IForeignKey> foreignKeys, Dictionary<string, List<string>> tried, CancellationToken ct)
+    {
+        var relational = db.Database.IsRelational();
+        var npgsql = db.Database.ProviderName == NpgsqlProvider;
+        var before = new Dictionary<object, EntityState>(ReferenceEqualityComparer.Instance);
+        List<ContentImage> orphans = [];
+        try
+        {
+            await using var transaction = !relational ? null
+                : npgsql ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+                : await db.Database.BeginTransactionAsync(ct);
+            // A save that sets a foreign key to an image takes a key share lock on its row, which this
+            // lock waits for. A reference saved before the lock is counted below, and one saved after
+            // it fails on its foreign key once the image is gone.
+            if (npgsql)
+                await db.Database.ExecuteSqlRawAsync(LockSql(db), [candidates.ToArray()], ct);
+
+            var referenced = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var foreignKey in foreignKeys)
+            {
+                var dependent = foreignKey.DeclaringEntityType;
+                var property = foreignKey.Properties.Single().Name;
+                var query = (Task<List<string>>)ReferencedMethod.MakeGenericMethod(dependent.ClrType)
+                    .Invoke(null, [db, dependent, property, candidates, ct])!;
+                referenced.UnionWith(await query);
+            }
+
+            var orphanIds = candidates.Where(id => !referenced.Contains(id)).ToHashSet(StringComparer.Ordinal);
+            if (orphanIds.Count > 0)
+            {
+                foreach (var entry in db.ChangeTracker.Entries().Where(e => e.Entity is ContentImage or ContentImageVariant))
+                    before[entry.Entity] = entry.State;
+                orphans = await db.Set<ContentImage>()
+                    .Include(i => i.Variants)
+                    .Where(i => orphanIds.Contains(i.Id))
+                    .ToListAsync(ct);
+            }
+
+            // An image an earlier attempt tried to delete that this attempt did not load. Its row may be
+            // gone because that attempt's commit went through.
+            var loaded = orphans.Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
+            var earlier = tried.Keys.Where(id => !loaded.Contains(id)).ToList();
+            var gone = earlier.Count == 0 ? earlier
+                : earlier.Except(await db.Set<ContentImage>().Where(i => earlier.Contains(i.Id)).Select(i => i.Id).ToListAsync(ct), StringComparer.Ordinal).ToList();
+            foreach (var orphan in orphans)
+                tried[orphan.Id] = orphan.Variants.Select(v => v.StoredPath).Append(orphan.StoredPath).ToList();
+
+            if (orphans.Count > 0)
+            {
+                db.Set<ContentImage>().RemoveRange(orphans);
+                await db.SaveChangesAsync(ct);
+            }
+            // Once the rows are saved, a cancel must not stop the commit that the file cleanup waits for.
+            if (transaction is not null)
+                await transaction.CommitAsync(CancellationToken.None);
+            return (orphans.Count, orphans.Select(o => o.Id).Concat(gone).SelectMany(id => tried[id]).ToList());
+        }
+        catch
+        {
+            // The next attempt counts again, so it must not find these rows still marked for deletion.
+            // Entities the caller was tracking go back to their earlier state. A save that went through
+            // has already let go of its entities.
+            foreach (var entity in orphans.SelectMany(o => o.Variants.Cast<object>().Append(o)))
+            {
+                if (db.Entry(entity).State == EntityState.Detached)
+                    continue;
+                if (before.TryGetValue(entity, out var state))
+                    db.Entry(entity).State = state;
+                else
+                    db.Entry(entity).State = EntityState.Detached;
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Whether PostgreSQL ended the statement to break a deadlock, anywhere in the exception chain.</summary>
+    private static bool IsDeadlock(Exception exception)
+    {
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            if (e is DbException { SqlState: DeadlockDetected })
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Builds the statement that locks the candidate image rows, in key order so that two cleanups take
+    /// their locks in the same order. Its one parameter is the array of candidate ids.
+    /// </summary>
+    private static string LockSql(DbContext db)
+    {
+        var imageType = db.Model.FindEntityType(typeof(ContentImage))!;
+        var table = StoreObjectIdentifier.Table(imageType.GetTableName()!, imageType.GetSchema());
+        var sql = db.GetService<ISqlGenerationHelper>();
+        var key = Raw(sql.DelimitIdentifier(imageType.FindPrimaryKey()!.Properties.Single().GetColumnName(table)!));
+        return $"SELECT {key} FROM {Raw(sql.DelimitIdentifier(table.Name, table.Schema))} WHERE {key} = ANY({{0}}) ORDER BY {key} FOR UPDATE";
+    }
+
+    /// <summary>Escapes the braces in an identifier, which the raw SQL methods read as parameter placeholders.</summary>
+    private static string Raw(string identifier) => identifier.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
 
     /// <summary>Finds the foreign keys that reference <see cref="ContentImage"/>, apart from the renditions' own.</summary>
     internal static IEnumerable<IForeignKey> ReferencingForeignKeys(IModel model)

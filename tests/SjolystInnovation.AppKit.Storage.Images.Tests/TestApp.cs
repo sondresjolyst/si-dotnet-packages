@@ -62,6 +62,47 @@ public sealed class FailingSaves : SaveChangesInterceptor
     }
 }
 
+/// <summary>A database error that PostgreSQL raises to break a deadlock.</summary>
+public sealed class DeadlockException() : DbException("deadlock detected")
+{
+    public override string SqlState => "40P01";
+}
+
+/// <summary>
+/// Fails the first save once <see cref="ImageId"/> is set, as a deadlock would. The next query then adds a step
+/// that references the image, as another request could before the cleanup tries again.
+/// </summary>
+public sealed class DeadlockOnFirstSave : ISaveChangesInterceptor, IDbCommandInterceptor
+{
+    private bool _addReference;
+
+    public string? ImageId { get; set; }
+
+    public bool Failed { get; private set; }
+
+    public ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        if (ImageId is null || Failed)
+            return ValueTask.FromResult(result);
+        Failed = true;
+        _addReference = true;
+        throw new DeadlockException();
+    }
+
+    public async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        if (_addReference)
+        {
+            _addReference = false;
+            await using var insert = command.Connection!.CreateCommand();
+            insert.Transaction = command.Transaction;
+            insert.CommandText = $"INSERT INTO \"RecipeSteps\" (\"ContentImageId\") VALUES ('{ImageId}')";
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+        return result;
+    }
+}
+
 /// <summary>Signs a request in with the roles in <c>X-Test-Roles</c>.</summary>
 internal sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
@@ -76,7 +117,10 @@ internal sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOption
     }
 }
 
-/// <summary>A test server with the content image endpoints on SQLite in memory and a temporary image directory.</summary>
+/// <summary>
+/// A test server with the content image endpoints and a temporary image directory, on SQLite in memory or on
+/// the PostgreSQL database given to <see cref="StartAsync"/>.
+/// </summary>
 public sealed class TestApp : IAsyncDisposable
 {
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
@@ -90,14 +134,17 @@ public sealed class TestApp : IAsyncDisposable
 
     /// <summary>
     /// Starts the app. Pass <paramref name="file"/> for concurrent requests, so each request gets its own
-    /// connection to a database file instead of sharing the one in-memory connection.
+    /// connection to a database file instead of sharing the one in-memory connection. Pass
+    /// <paramref name="postgres"/> to run on that PostgreSQL database instead, retrying transient failures
+    /// when <paramref name="retryOnFailure"/> is set. <paramref name="interceptor"/> goes on every context.
     /// </summary>
-    public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false)
+    public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false,
+        string? postgres = null, IInterceptor? interceptor = null, bool retryOnFailure = false)
     {
         var app = new TestApp();
         if (file)
             app._file = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}.db");
-        else
+        else if (postgres is null)
             await app._connection.OpenAsync();
         var settings = new Dictionary<string, string?>
         {
@@ -115,11 +162,19 @@ public sealed class TestApp : IAsyncDisposable
                 {
                     s.AddDbContext<TestDbContext>(o =>
                     {
-                        if (app._file is null)
+                        if (postgres is not null)
+                            o.UseNpgsql(postgres, n =>
+                            {
+                                if (retryOnFailure)
+                                    n.EnableRetryOnFailure(3, TimeSpan.FromMilliseconds(50), null);
+                            });
+                        else if (app._file is null)
                             o.UseSqlite((DbConnection)app._connection);
                         else
                             o.UseSqlite($"Data Source={app._file};Pooling=False");
                         o.AddInterceptors(app.Saves);
+                        if (interceptor is not null)
+                            o.AddInterceptors(interceptor);
                     });
                     s.AddAppKitContentImages<TestDbContext>(configuration.GetSection("Storage"));
                     s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
