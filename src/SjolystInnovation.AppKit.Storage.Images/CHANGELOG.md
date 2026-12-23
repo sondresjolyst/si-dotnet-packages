@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.4](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.3...SjolystInnovation.AppKit.Storage.Images-v2.0.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **storage-images:** lock candidate images during orphan cleanup ([#229](https://github.com/sondresjolyst/si-dotnet-packages/issues/229)) ([deef054](https://github.com/sondresjolyst/si-dotnet-packages/commit/deef05442b13bbac4cfde57aa2ec0df41dcb6e73)), closes [#222](https://github.com/sondresjolyst/si-dotnet-packages/issues/222)
+
 ## [2.0.3](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.2...SjolystInnovation.AppKit.Storage.Images-v2.0.3) (2026-12-13)
 
 
