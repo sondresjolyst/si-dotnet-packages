@@ -93,8 +93,19 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
             Headless = true,
             ExecutablePath = string.IsNullOrWhiteSpace(options.ExecutablePath) ? null : options.ExecutablePath,
             Args = [.. args],
+            // Starting Chromium may take as long as the whole render. Zero would turn the limit off, and a
+            // launch that hangs would then never end.
+            Timeout = Milliseconds(options.Timeout),
+            // Every render opens its own page, so the launch does not wait for the first tab.
+            WaitForInitialPage = false,
+            // One CDP command, such as printing a long document, may take as long as the whole render.
+            ProtocolTimeout = Math.Max(DefaultProtocolTimeout, Milliseconds(options.Timeout)),
         };
     }
+
+    private static readonly int DefaultProtocolTimeout = new LaunchOptions().ProtocolTimeout;
+
+    private static int Milliseconds(TimeSpan timeout) => (int)Math.Min(Math.Ceiling(timeout.TotalMilliseconds), int.MaxValue);
 
     internal static PdfOptions BuildPdfOptions() => new()
     {
@@ -129,7 +140,11 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
 
     private static async Task<byte[]> RenderPageAsync(IBrowser browser, string html, PdfRendererOptions options)
     {
+        // PuppeteerSharp gives opening, loading and printing a page 30 seconds by default. The render's own
+        // timeout is the limit, and it started first, so it ends the render before these do.
+        browser.DefaultWaitForTimeout = Milliseconds(options.Timeout);
         await using var page = await browser.NewPageAsync();
+        page.DefaultTimeout = Milliseconds(options.Timeout);
         await page.SetJavaScriptEnabledAsync(options.AllowJavaScript);
         // Every request the page makes, each redirect included, passes here, so the HTML cannot make the
         // server fetch an internal URL.
