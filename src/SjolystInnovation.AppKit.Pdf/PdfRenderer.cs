@@ -19,8 +19,8 @@ public interface IPdfRenderer
 
 /// <summary>
 /// Renders through one headless Chromium that the renderer launches on the first call and reuses. Each
-/// render gets its own page. A render that fails or times out closes the browser, so the next render
-/// launches a fresh one.
+/// render gets its own page. A render that fails or times out retires the browser, so the next render
+/// launches a fresh one. A retired browser closes once the renders still using it have finished.
 /// </summary>
 internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposable, IDisposable
 {
@@ -29,6 +29,9 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
     private readonly Func<LaunchOptions, Task<IBrowser>> _launch;
     private readonly SemaphoreSlim _browserLock = new(1, 1);
     private IBrowser? _browser;
+    // The renders using each browser, counted under the lock. A browser closes when it is no longer
+    // current and its count reaches zero.
+    private readonly Dictionary<IBrowser, int> _renders = new(ReferenceEqualityComparer.Instance);
     private bool _disposed;
 
     public ChromiumPdfRenderer(IOptions<PdfRendererOptions> options, ILogger<ChromiumPdfRenderer> logger)
@@ -51,6 +54,7 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_options.Timeout);
         IBrowser? browser = null;
+        var retire = false;
         try
         {
             browser = await GetBrowserAsync(timeout.Token);
@@ -59,14 +63,18 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             Log.TimedOut(_logger, _options.Timeout);
-            await DiscardAsync(browser);
+            retire = true;
             throw new TimeoutException($"Rendering the PDF took longer than {_options.Timeout}.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Log.Failed(_logger, ex);
-            await DiscardAsync(browser);
+            retire = true;
             throw;
+        }
+        finally
+        {
+            if (browser != null) await ReleaseAsync(browser, retire);
         }
     }
 
@@ -147,25 +155,33 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
         await _browserLock.WaitAsync(cancellationToken);
         try
         {
-            if (_browser is { IsConnected: true, IsClosed: false })
-                return _browser;
-
-            var stale = _browser;
-            _browser = null;
-            if (stale != null) await CloseQuietlyAsync(stale);
-
-            var launching = _launch(BuildLaunchOptions(_options));
-            try
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_browser is not { IsConnected: true, IsClosed: false })
             {
-                _browser = await launching.WaitAsync(cancellationToken);
+                var stale = _browser;
+                _browser = null;
+                if (stale != null)
+                {
+                    // A crashed browser closes at once. The renders still on it fail anyway.
+                    _renders.Remove(stale);
+                    await CloseQuietlyAsync(stale);
+                }
+
+                var launching = _launch(BuildLaunchOptions(_options));
+                try
+                {
+                    _browser = await launching.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The launch goes on in the background. Close the browser it brings, if any.
+                    _ = launching.ContinueWith(t => CloseQuietlyAsync(t.Result), CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default).Unwrap();
+                    throw;
+                }
             }
-            catch (OperationCanceledException)
-            {
-                // The launch goes on in the background. Close the browser it brings, if any.
-                _ = launching.ContinueWith(t => CloseQuietlyAsync(t.Result), CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default).Unwrap();
-                throw;
-            }
+
+            _renders[_browser] = _renders.GetValueOrDefault(_browser) + 1;
             return _browser;
         }
         finally
@@ -174,19 +190,34 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
         }
     }
 
-    private async Task DiscardAsync(IBrowser? browser)
+    // Ends one render's use of its browser. A browser that is no longer current closes when its last
+    // render ends.
+    private async Task ReleaseAsync(IBrowser browser, bool retire)
     {
-        if (browser == null) return;
+        var close = false;
         await _browserLock.WaitAsync(CancellationToken.None);
         try
         {
-            if (ReferenceEquals(_browser, browser)) _browser = null;
+            if (retire && ReferenceEquals(_browser, browser)) _browser = null;
+            // A browser with no count was closed already, because it crashed or the renderer was disposed.
+            if (_renders.TryGetValue(browser, out var count))
+            {
+                if (count > 1)
+                {
+                    _renders[browser] = count - 1;
+                }
+                else
+                {
+                    _renders.Remove(browser);
+                    close = !ReferenceEquals(_browser, browser);
+                }
+            }
         }
         finally
         {
             _browserLock.Release();
         }
-        await CloseQuietlyAsync(browser);
+        if (close) await CloseQuietlyAsync(browser);
     }
 
     private async Task CloseQuietlyAsync(IBrowser browser)
@@ -202,14 +233,25 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
         }
     }
 
+    // The lock stays undisposed, so a render that ends after this can still release its browser.
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        var browser = _browser;
-        _browser = null;
-        if (browser != null) await CloseQuietlyAsync(browser);
-        _browserLock.Dispose();
+        List<IBrowser> open;
+        await _browserLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (_disposed) return;
+            _disposed = true;
+            open = [.. _renders.Keys];
+            if (_browser != null && !_renders.ContainsKey(_browser)) open.Add(_browser);
+            _browser = null;
+            _renders.Clear();
+        }
+        finally
+        {
+            _browserLock.Release();
+        }
+        foreach (var browser in open) await CloseQuietlyAsync(browser);
     }
 
     // A container that is disposed synchronously still closes the browser.
@@ -217,10 +259,10 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
 
     private static partial class Log
     {
-        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF took longer than {Timeout}. The browser is closed.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF took longer than {Timeout}. The browser is replaced.")]
         public static partial void TimedOut(ILogger logger, TimeSpan timeout);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF failed. The browser is closed.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF failed. The browser is replaced.")]
         public static partial void Failed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Closing the PDF browser failed.")]

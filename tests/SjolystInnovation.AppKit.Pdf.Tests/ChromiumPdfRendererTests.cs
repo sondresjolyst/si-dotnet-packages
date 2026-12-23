@@ -111,7 +111,60 @@ public sealed class ChromiumPdfRendererTests
         Assert.Equal(FakeBrowser.Pdf, await renderer.RenderAsync("<p>3</p>"));
         Assert.Equal(2, _launched.Count);
         Assert.Equal(1, _launched[0].Disposed);
-        Assert.Contains(_logger.Collector.GetSnapshot(), r => r.Message == "Rendering a PDF failed. The browser is closed.");
+        Assert.Contains(_logger.Collector.GetSnapshot(), r => r.Message == "Rendering a PDF failed. The browser is replaced.");
+    }
+
+    // The first render after the setup hangs until the test lets it go. The second one fails.
+    private static (TaskCompletionSource Slow, Func<Task> OnSetContent) OneSlowThenOneFailing()
+    {
+        var slow = new TaskCompletionSource();
+        var calls = 0;
+        return (slow, () => Interlocked.Increment(ref calls) == 1
+            ? slow.Task
+            : Task.FromException(new TargetClosedException("gone", "crash")));
+    }
+
+    [Fact]
+    public async Task Render_ThatFails_LetsTheOtherRendersOnTheBrowserFinish_ThenClosesItOnce()
+    {
+        await using var renderer = Renderer();
+        await renderer.RenderAsync("<p>0</p>");
+        var browser = _launched[0];
+        var (slow, onSetContent) = OneSlowThenOneFailing();
+        browser.OnSetContent = onSetContent;
+
+        var running = renderer.RenderAsync("<p>1</p>");
+        await Assert.ThrowsAsync<TargetClosedException>(() => renderer.RenderAsync("<p>2</p>").WaitAsync(Bound));
+        Assert.Equal(0, browser.Disposed);
+
+        slow.SetResult();
+        Assert.Equal(FakeBrowser.Pdf, await running.WaitAsync(Bound));
+        Assert.Equal(1, browser.Disposed);
+
+        Assert.Equal(FakeBrowser.Pdf, await renderer.RenderAsync("<p>3</p>"));
+        Assert.Equal(2, _launched.Count);
+        Assert.Equal(1, browser.Disposed);
+    }
+
+    [Fact]
+    public async Task Dispose_ClosesARetiredBrowserThatIsStillInUse_Once()
+    {
+        var renderer = Renderer();
+        await renderer.RenderAsync("<p>0</p>");
+        var retired = _launched[0];
+        var (slow, onSetContent) = OneSlowThenOneFailing();
+        retired.OnSetContent = onSetContent;
+        var running = renderer.RenderAsync("<p>1</p>");
+        await Assert.ThrowsAsync<TargetClosedException>(() => renderer.RenderAsync("<p>2</p>").WaitAsync(Bound));
+        await renderer.RenderAsync("<p>3</p>");
+
+        await renderer.DisposeAsync();
+
+        Assert.Equal(1, retired.Disposed);
+        Assert.Equal(1, _launched[1].Disposed);
+        slow.SetResult();
+        await Assert.ThrowsAsync<TargetClosedException>(() => running.WaitAsync(Bound));
+        Assert.Equal(1, retired.Disposed);
     }
 
     [Fact]

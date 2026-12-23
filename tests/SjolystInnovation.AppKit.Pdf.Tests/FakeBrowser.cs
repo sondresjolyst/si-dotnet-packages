@@ -80,7 +80,10 @@ internal sealed class FakeBrowser
                 return null;
             case "PdfDataAsync":
                 lock (_lock) PdfOptions.Add((PdfOptions)args[0]!);
-                return Task.FromResult(Pdf);
+                // A page on a closed browser cannot print, as in Chromium.
+                return Disposed > 0
+                    ? Task.FromException<byte[]>(new TargetClosedException("Target closed", "closed"))
+                    : Task.FromResult(Pdf);
             case "DisposeAsync":
                 return Count(() => Interlocked.Increment(ref _pagesDisposed));
             default:

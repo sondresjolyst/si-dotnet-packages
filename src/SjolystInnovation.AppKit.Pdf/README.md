@@ -73,14 +73,15 @@ for example `@page { size: A4; margin: 20mm; }`. Without one, the page has no ma
 | Outcome | Result |
 | --- | --- |
 | The render succeeds | The bytes of the PDF. |
-| It takes longer than `Timeout` | `TimeoutException`. The browser is closed and logged as an error. |
-| Chromium fails | The exception passes through. The browser is closed and logged as an error. |
+| It takes longer than `Timeout` | `TimeoutException`. The browser is replaced and logged as an error. |
+| Chromium fails | The exception passes through. The browser is replaced and logged as an error. |
 | The caller cancels | `OperationCanceledException`. |
 
 The renderer launches one browser on the first render and reuses it. Each render gets its own page,
 which is closed afterwards. When a render fails or times out, or the browser has gone away, the next
-render launches a fresh browser. Renders that run while the browser is closed fail as well, so retry a
-render that matters. The browser is closed when the app stops.
+render launches a fresh browser. Renders already running on the old browser finish first, and then it
+closes. Renders on a browser that has gone away fail as well, so retry a render that matters. The browser
+is closed when the app stops.
 
 ## Attach the withdrawal form
 
