@@ -14,6 +14,7 @@ on:
           - src/SjolystInnovation.AppKit.Auth
           - src/SjolystInnovation.AppKit.Consent
           - src/SjolystInnovation.AppKit.Email
+          - src/SjolystInnovation.AppKit.GitHub
           - src/SjolystInnovation.AppKit.Hosting
           - src/SjolystInnovation.AppKit.Mcp
           - src/SjolystInnovation.AppKit.Pdf
