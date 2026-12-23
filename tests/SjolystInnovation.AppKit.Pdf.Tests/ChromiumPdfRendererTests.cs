@@ -55,6 +55,24 @@ public sealed class ChromiumPdfRendererTests
     }
 
     [Fact]
+    public async Task Render_GivesThePageTheConfiguredTimeout_InsteadOfThe30SecondDefault()
+    {
+        await using var renderer = Renderer(TimeSpan.FromMinutes(2));
+
+        await renderer.RenderAsync("<p>x</p>");
+
+        Assert.Equal([120_000], _launched[0].PageTimeouts);
+    }
+
+    [Fact]
+    public void LaunchOptions_LetOneCommandRunAsLongAsALongTimeout()
+    {
+        var options = ChromiumPdfRenderer.BuildLaunchOptions(new PdfRendererOptions { Timeout = TimeSpan.FromMinutes(5) });
+
+        Assert.Equal(300_000, options.ProtocolTimeout);
+    }
+
+    [Fact]
     public async Task Render_ReusesOneBrowser_AcrossCalls()
     {
         await using var renderer = Renderer();

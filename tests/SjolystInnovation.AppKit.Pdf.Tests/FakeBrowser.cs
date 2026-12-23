@@ -26,6 +26,7 @@ internal sealed class FakeBrowser
     public List<SetContentOptions?> ContentOptions { get; } = [];
     public List<bool> JavaScriptEnabled { get; } = [];
     public List<bool> Interception { get; } = [];
+    public List<int> PageTimeouts { get; } = [];
     public int RequestHandlers;
 
     /// <summary>Runs when a page loads its content, so a test can make it hang or fail.</summary>
@@ -75,6 +76,9 @@ internal sealed class FakeBrowser
             case "SetRequestInterceptionAsync":
                 lock (_lock) Interception.Add((bool)args[0]!);
                 return Task.CompletedTask;
+            case "set_DefaultTimeout":
+                lock (_lock) PageTimeouts.Add((int)args[0]!);
+                return null;
             case "add_Request":
                 Interlocked.Increment(ref RequestHandlers);
                 return null;
