@@ -76,7 +76,10 @@ internal sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOption
     }
 }
 
-/// <summary>A test server with the content image endpoints on SQLite in memory and a temporary image directory.</summary>
+/// <summary>
+/// A test server with the content image endpoints and a temporary image directory, on SQLite in memory or on
+/// the PostgreSQL database given to <see cref="StartAsync"/>.
+/// </summary>
 public sealed class TestApp : IAsyncDisposable
 {
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
@@ -90,14 +93,17 @@ public sealed class TestApp : IAsyncDisposable
 
     /// <summary>
     /// Starts the app. Pass <paramref name="file"/> for concurrent requests, so each request gets its own
-    /// connection to a database file instead of sharing the one in-memory connection.
+    /// connection to a database file instead of sharing the one in-memory connection. Pass
+    /// <paramref name="postgres"/> to run on that PostgreSQL database instead, with <paramref name="interceptor"/>
+    /// on every context.
     /// </summary>
-    public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false)
+    public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false,
+        string? postgres = null, IInterceptor? interceptor = null)
     {
         var app = new TestApp();
         if (file)
             app._file = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}.db");
-        else
+        else if (postgres is null)
             await app._connection.OpenAsync();
         var settings = new Dictionary<string, string?>
         {
@@ -115,11 +121,15 @@ public sealed class TestApp : IAsyncDisposable
                 {
                     s.AddDbContext<TestDbContext>(o =>
                     {
-                        if (app._file is null)
+                        if (postgres is not null)
+                            o.UseNpgsql(postgres);
+                        else if (app._file is null)
                             o.UseSqlite((DbConnection)app._connection);
                         else
                             o.UseSqlite($"Data Source={app._file};Pooling=False");
                         o.AddInterceptors(app.Saves);
+                        if (interceptor is not null)
+                            o.AddInterceptors(interceptor);
                     });
                     s.AddAppKitContentImages<TestDbContext>(configuration.GetSection("Storage"));
                     s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
