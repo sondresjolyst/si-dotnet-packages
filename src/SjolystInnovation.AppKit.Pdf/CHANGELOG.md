@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.4](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.3...SjolystInnovation.AppKit.Pdf-v2.0.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **pdf:** keep a retired browser open until its other renders finish ([#224](https://github.com/sondresjolyst/si-dotnet-packages/issues/224)) ([67e3d61](https://github.com/sondresjolyst/si-dotnet-packages/commit/67e3d6120d88de82eceffd900d7d544dd6d9edc3))
+* **pdf:** let a render run for the configured timeout ([#225](https://github.com/sondresjolyst/si-dotnet-packages/issues/225)) ([4fc828e](https://github.com/sondresjolyst/si-dotnet-packages/commit/4fc828ea3723f6454c3402736d5a70eb288e4cef))
+
 ## [2.0.3](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.2...SjolystInnovation.AppKit.Pdf-v2.0.3) (2026-12-20)
 
 
