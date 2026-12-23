@@ -295,7 +295,8 @@ reads the sections, so your frontend owns their shape.
 
 Your app's `DbContext` maps the `PageSections` table with `AddAppKitPageSections`, and
 `MapAppKitPageSections` maps the endpoints. Use `OnSaved` to revalidate the pages that show the
-sections.
+sections. Use `OnSaving` to keep the app's own rows in step with the sections in the same
+transaction.
 
 ```csharp
 app.MapAppKitPageSections<ApplicationDbContext>("/api/content", o =>
@@ -318,7 +319,22 @@ app.MapAppKitPageSections<ApplicationDbContext>("/api/content", o =>
 | `Locales` | `no` | The languages a page can be written in. |
 | `DefaultLocale` | The first of `Locales` | The language a page falls back to, and the one a save without `?locale=` writes. |
 | `Policy` | `Admin` | What saving requires. |
-| `OnSaved` | None | Runs after a save with the key, the language, the sections, and the request. |
+| `OnSaving` | None | Runs inside the save's transaction, after the sections are written and before the commit, with the key, the language, the sections, the `DbContext`, and the request. |
+| `OnSaved` | None | Runs after the commit with the key, the language, the sections, and the request. |
+
+Changes `OnSaving` makes through its `Db` are saved and committed with the sections. When it
+throws, neither the sections nor those changes are saved, `OnSaved` does not run, and the request
+fails. A retrying execution strategy runs the whole save again, `OnSaving` included, so the hook
+must be safe to run twice. The save opens its own transaction, so the `DbContext` must not hold one.
+
+```csharp
+o.OnSaving = async saving =>
+{
+    var db = (ApplicationDbContext)saving.Db;
+    await db.PageImages.Where(i => i.Page == saving.Key && i.Locale == saving.Locale).ExecuteDeleteAsync();
+    db.PageImages.AddRange(ImagesIn(saving.SectionsJson, saving.Key, saving.Locale));
+};
+```
 
 Reading matches the requested language the same way the legal pages do, so `en-GB` reads `en` and an
 unknown language reads `DefaultLocale`. Saving takes only a language that is in `Locales`. Keys and

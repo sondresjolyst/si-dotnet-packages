@@ -62,7 +62,16 @@ public sealed class AppKitPageSectionsOptions
     public string Policy { get; set; } = "Admin";
 
     /// <summary>
-    /// A function that runs after the sections of a page are saved. Use it to revalidate the pages that
+    /// A function that runs inside the save's transaction, after the sections are written and before they
+    /// are committed. Use it to keep the app's own rows in step with the sections, such as the images a page
+    /// uses. Changes it makes through <see cref="PageSectionsSaving.Db"/> are saved and committed with the
+    /// sections. Throwing from it rolls back the sections and those changes. A retrying execution strategy
+    /// runs it again, so it must be safe to run twice. It needs a context with no open transaction.
+    /// </summary>
+    public Func<PageSectionsSaving, Task>? OnSaving { get; set; }
+
+    /// <summary>
+    /// A function that runs after the sections of a page are committed. Use it to revalidate the pages that
     /// show them.
     /// </summary>
     public Func<PageSectionsSaved, Task>? OnSaved { get; set; }
@@ -86,6 +95,14 @@ public sealed class AppKitPageSectionsOptions
 /// <param name="SectionsJson">The saved sections as a JSON array.</param>
 /// <param name="Http">The request that saved them.</param>
 public sealed record PageSectionsSaved(string Key, string Locale, string SectionsJson, HttpContext Http);
+
+/// <summary>The sections of a page that are written and not yet committed.</summary>
+/// <param name="Key">The page key, in lower case.</param>
+/// <param name="Locale">The language the sections are saved in, in lower case.</param>
+/// <param name="SectionsJson">The sections as a JSON array.</param>
+/// <param name="Db">The context that holds the save's transaction. Write the app's own rows through it.</param>
+/// <param name="Http">The request that saves them.</param>
+public sealed record PageSectionsSaving(string Key, string Locale, string SectionsJson, DbContext Db, HttpContext Http);
 
 /// <summary>Maps and configures the page sections.</summary>
 public static class PageSectionsExtensions
@@ -189,7 +206,35 @@ internal sealed class PageSectionsHandlers<TContext>(AppKitPageSectionsOptions o
         locale = locale?.ToLowerInvariant() ?? options.Default;
         var json = sections.GetRawText();
 
-        var page = await Find(db.Set<PageSections>(), keyed, key, locale).FirstOrDefaultAsync(http.RequestAborted);
+        if (options.OnSaving is { } onSaving)
+        {
+            // A retrying execution strategy runs the whole save again, the hook included.
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+            {
+                db.ChangeTracker.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                await WriteAsync(db, keyed, key, locale, json, now, ct);
+                await db.SaveChangesAsync(ct);
+                await onSaving(new PageSectionsSaving(key, locale, json, db, http));
+                await db.SaveChangesAsync(ct);
+                // A request aborted during the commit must not skip OnSaved for sections that were committed.
+                await transaction.CommitAsync(CancellationToken.None);
+            }, http.RequestAborted);
+        }
+        else
+        {
+            await WriteAsync(db, keyed, key, locale, json, now, http.RequestAborted);
+            await db.SaveChangesAsync(http.RequestAborted);
+        }
+        if (options.OnSaved is { } onSaved)
+            await onSaved(new PageSectionsSaved(key, locale, json, http));
+        return TypedResults.Content(json, "application/json");
+    }
+
+    /// <summary>Finds or adds the row for the key and locale and sets its sections, without saving.</summary>
+    private static async Task WriteAsync(TContext db, bool keyed, string key, string locale, string json, DateTime now, CancellationToken ct)
+    {
+        var page = await Find(db.Set<PageSections>(), keyed, key, locale).FirstOrDefaultAsync(ct);
         if (page is null)
         {
             page = new PageSections { Key = key, Locale = locale };
@@ -197,10 +242,6 @@ internal sealed class PageSectionsHandlers<TContext>(AppKitPageSectionsOptions o
         }
         page.SectionsJson = json;
         page.UpdatedAt = now;
-        await db.SaveChangesAsync(http.RequestAborted);
-        if (options.OnSaved is { } onSaved)
-            await onSaved(new PageSectionsSaved(key, locale, json, http));
-        return TypedResults.Content(json, "application/json");
     }
 
     private static IQueryable<PageSections> Find(IQueryable<PageSections> rows, bool keyed, string key, string locale) =>

@@ -333,6 +333,83 @@ public class PageSectionsTests
     }
 
     [Fact]
+    public async Task OnSaving_writes_its_rows_in_the_same_commit_as_the_sections()
+    {
+        var calls = new List<string>();
+        await using var app = await StartAsync(o =>
+        {
+            o.Locales = ["no", "en"];
+            o.OnSaving = async s =>
+            {
+                // The sections are written inside an open transaction.
+                Assert.NotNull(s.Db.Database.CurrentTransaction);
+                Assert.Equal(1, await s.Db.Set<PageSections>().CountAsync());
+                s.Db.Set<TestSettings>().Add(new TestSettings { CompanyName = s.Key + "/" + s.Locale + "/" + s.SectionsJson });
+                calls.Add("saving");
+            };
+            o.OnSaved = _ =>
+            {
+                calls.Add("saved");
+                return Task.CompletedTask;
+            };
+        });
+
+        Assert.Equal(HttpStatusCode.OK, (await PutAsync(app, "/api/content/HOME?locale=EN", Hero)).StatusCode);
+
+        Assert.Equal(["saving", "saved"], calls);
+        Assert.Equal(Hero, Assert.Single(await RowsAsync(app)).SectionsJson);
+        Assert.Equal("home/en/" + Hero, (await app.RowAsync())!.CompanyName);
+    }
+
+    [Fact]
+    public async Task OnSaving_that_throws_saves_neither_the_sections_nor_its_rows()
+    {
+        var fail = false;
+        var saved = 0;
+        await using var app = await StartAsync(o =>
+        {
+            o.OnSaving = async s =>
+            {
+                // The hook saves its row before it throws, so only the rollback can undo it.
+                s.Db.Set<TestSettings>().Add(new TestSettings { Id = fail ? 2 : 1 });
+                await s.Db.SaveChangesAsync();
+                if (fail)
+                    throw new InvalidOperationException("hook failed");
+            };
+            o.OnSaved = _ =>
+            {
+                saved++;
+                return Task.CompletedTask;
+            };
+        });
+        Assert.Equal(HttpStatusCode.OK, (await PutAsync(app, "/api/content/home", Hero)).StatusCode);
+
+        fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PutAsync(app, "/api/content/home", "[]"));
+
+        Assert.Equal(1, saved);
+        Assert.Equal(Hero, Assert.Single(await RowsAsync(app)).SectionsJson);
+        using var scope = app.Services.CreateScope();
+        Assert.Equal([1], await scope.ServiceProvider.GetRequiredService<TestDbContext>().AppSettings.Select(s => s.Id).ToListAsync());
+    }
+
+    [Fact]
+    public async Task OnSaving_that_throws_on_a_first_save_leaves_no_sections()
+    {
+        await using var app = await StartAsync(o => o.OnSaving = async s =>
+        {
+            s.Db.Set<TestSettings>().Add(new TestSettings());
+            await s.Db.SaveChangesAsync();
+            throw new InvalidOperationException("hook failed");
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PutAsync(app, "/api/content/home", Hero));
+
+        Assert.Empty(await RowsAsync(app));
+        Assert.Null(await app.RowAsync());
+    }
+
+    [Fact]
     public async Task One_row_per_key_and_language_is_enforced_by_the_database()
     {
         await using var app = await StartAsync();
@@ -418,6 +495,7 @@ public class PageSectionsTests
         Assert.Null(options.DefaultLocale);
         Assert.Equal("no", options.Default);
         Assert.Equal("Admin", options.Policy);
+        Assert.Null(options.OnSaving);
         Assert.Null(options.OnSaved);
         var model = new AppKitPageSectionsModelOptions();
         Assert.Equal("PageSections", model.TableName);
