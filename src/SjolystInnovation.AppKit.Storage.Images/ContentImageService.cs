@@ -81,8 +81,8 @@ public interface IContentImageService
     /// the change that dropped the references is saved and committed. The check and the delete run in one
     /// transaction. On PostgreSQL the candidate rows are locked first, so a reference that another request
     /// saves at the same time either keeps its image or fails on its foreign key. On SQLite the transaction
-    /// takes the write lock, which has the same effect. Other server databases get the transaction without a
-    /// lock. The files are deleted after the commit.
+    /// takes the write lock, so another save waits for the busy timeout and then fails with SQLITE_BUSY.
+    /// Other server databases get the transaction without a lock. The files are deleted after the commit.
     /// </summary>
     /// <param name="ids">The ids of images that may have lost their last reference.</param>
     /// <param name="cancellationToken">A token that cancels the cleanup.</param>
@@ -305,7 +305,10 @@ internal sealed class ContentImageService<TContext>(
                     .ToListAsync(ct);
             }
 
-            var earlier = tried.Keys.Where(id => !orphanIds.Contains(id)).ToList();
+            // An image an earlier attempt tried to delete that this attempt did not load. Its row may be
+            // gone because that attempt's commit went through.
+            var loaded = orphans.Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
+            var earlier = tried.Keys.Where(id => !loaded.Contains(id)).ToList();
             var gone = earlier.Count == 0 ? earlier
                 : earlier.Except(await db.Set<ContentImage>().Where(i => earlier.Contains(i.Id)).Select(i => i.Id).ToListAsync(ct), StringComparer.Ordinal).ToList();
             foreach (var orphan in orphans)

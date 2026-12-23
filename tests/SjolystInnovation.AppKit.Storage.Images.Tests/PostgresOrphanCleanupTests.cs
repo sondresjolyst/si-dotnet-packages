@@ -24,6 +24,20 @@ public sealed class PauseAfterLock : DbCommandInterceptor
     }
 }
 
+/// <summary>Fails the next commit after the server has committed, as when the reply to the commit is lost.</summary>
+public sealed class LoseCommitReply : DbTransactionInterceptor
+{
+    public bool Armed { get; set; }
+
+    public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (!Armed)
+            return Task.CompletedTask;
+        Armed = false;
+        throw new TimeoutException("The reply to the commit was lost.");
+    }
+}
+
 /// <summary>The orphan cleanup against saves that reference the same image at the same time, on PostgreSQL.</summary>
 public class PostgresOrphanCleanupTests
 {
@@ -95,6 +109,7 @@ public class PostgresOrphanCleanupTests
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
         Assert.Empty(app.Files());
     }
+
     [Fact]
     public async Task A_cleanup_that_PostgreSQL_ends_in_a_deadlock_tries_again_and_keeps_both_images()
     {
@@ -131,5 +146,21 @@ public class PostgresOrphanCleanupTests
         Assert.Equal(10, app.Files().Length);
         var referenced = await app.WithDbAsync(db => db.RecipeSteps.Select(s => s.ContentImageId!).ToListAsync());
         Assert.Equal(ids, referenced.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_retry_after_a_lost_commit_reply_still_deletes_the_files()
+    {
+        await using var pg = await PostgresDb.CreateAsync();
+        var lose = new LoseCommitReply();
+        await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString, interceptor: lose, retryOnFailure: true);
+        var image = await CreateAsync(app);
+        lose.Armed = true;
+
+        await app.WithServiceAsync((images, _) => images.DeleteOrphansAsync([image.Id]));
+
+        Assert.False(lose.Armed);
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        Assert.Empty(app.Files());
     }
 }
