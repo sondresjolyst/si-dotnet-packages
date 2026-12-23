@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v2.2.0...SjolystInnovation.AppKit.SiteSettings-v2.3.0) (2026-12-23)
+
+
+### Features
+
+* **site-settings:** add an OnSaving hook that runs inside the page sections save transaction ([#226](https://github.com/sondresjolyst/si-dotnet-packages/issues/226)) ([2d0d3f1](https://github.com/sondresjolyst/si-dotnet-packages/commit/2d0d3f11ded333dcd55d7f9f6a88bfc224e0ee3d))
+
 ## [2.2.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.SiteSettings-v2.1.0...SjolystInnovation.AppKit.SiteSettings-v2.2.0) (2026-12-13)
 
 
