@@ -27,6 +27,7 @@ internal sealed class FakeBrowser
     public List<bool> JavaScriptEnabled { get; } = [];
     public List<bool> Interception { get; } = [];
     public List<int> PageTimeouts { get; } = [];
+    public List<int> WaitForTimeouts { get; } = [];
     public int RequestHandlers;
 
     /// <summary>Runs when a page loads its content, so a test can make it hang or fail.</summary>
@@ -45,6 +46,7 @@ internal sealed class FakeBrowser
     {
         "get_IsConnected" => Connected,
         "get_IsClosed" => Disposed > 0,
+        "set_DefaultWaitForTimeout" => Record(WaitForTimeouts, (int)args[0]!),
         "NewPageAsync" => Task.FromResult(NewPage()),
         "DisposeAsync" => Count(() => Interlocked.Increment(ref _disposed)),
         "CloseAsync" => CountTask(() => Interlocked.Increment(ref _disposed)),
@@ -93,6 +95,12 @@ internal sealed class FakeBrowser
             default:
                 return Proxy.Default(method.ReturnType);
         }
+    }
+
+    private object? Record(List<int> list, int value)
+    {
+        lock (_lock) list.Add(value);
+        return null;
     }
 
     private static object Count(Func<int> count)

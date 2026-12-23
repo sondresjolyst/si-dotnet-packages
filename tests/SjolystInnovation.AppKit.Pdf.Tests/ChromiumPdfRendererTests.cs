@@ -62,13 +62,16 @@ public sealed class ChromiumPdfRendererTests
         await renderer.RenderAsync("<p>x</p>");
 
         Assert.Equal([120_000], _launched[0].PageTimeouts);
+        Assert.Equal([120_000], _launched[0].WaitForTimeouts);
     }
 
     [Fact]
-    public void LaunchOptions_LetOneCommandRunAsLongAsALongTimeout()
+    public void LaunchOptions_LetTheLaunchAndOneCommandRunAsLongAsALongTimeout()
     {
         var options = ChromiumPdfRenderer.BuildLaunchOptions(new PdfRendererOptions { Timeout = TimeSpan.FromMinutes(5) });
 
+        Assert.Equal(300_000, options.Timeout);
+        Assert.False(options.WaitForInitialPage);
         Assert.Equal(300_000, options.ProtocolTimeout);
     }
 
