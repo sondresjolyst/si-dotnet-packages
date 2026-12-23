@@ -66,7 +66,8 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
             retire = true;
             throw new TimeoutException($"Rendering the PDF took longer than {_options.Timeout}.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // An ObjectDisposedException comes from a render that ran into Dispose, which is not a browser fault.
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
         {
             Log.Failed(_logger, ex);
             retire = true;
@@ -152,41 +153,46 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
 
     private async Task<IBrowser> GetBrowserAsync(CancellationToken cancellationToken)
     {
-        await _browserLock.WaitAsync(cancellationToken);
+        IBrowser? stale = null;
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_browser is not { IsConnected: true, IsClosed: false })
+            await _browserLock.WaitAsync(cancellationToken);
+            try
             {
-                var stale = _browser;
-                _browser = null;
-                if (stale != null)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_browser is not { IsConnected: true, IsClosed: false })
                 {
-                    // A crashed browser closes at once. The renders still on it fail anyway.
-                    _renders.Remove(stale);
-                    await CloseQuietlyAsync(stale);
+                    // A crashed browser closes at once, after the lock is released. The renders still on
+                    // it fail anyway, and without a count they do not close it again.
+                    stale = _browser;
+                    _browser = null;
+                    if (stale != null) _renders.Remove(stale);
+
+                    var launching = _launch(BuildLaunchOptions(_options));
+                    try
+                    {
+                        _browser = await launching.WaitAsync(cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // The launch goes on in the background. Close the browser it brings, if any.
+                        _ = launching.ContinueWith(t => CloseQuietlyAsync(t.Result), CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default).Unwrap();
+                        throw;
+                    }
                 }
 
-                var launching = _launch(BuildLaunchOptions(_options));
-                try
-                {
-                    _browser = await launching.WaitAsync(cancellationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    // The launch goes on in the background. Close the browser it brings, if any.
-                    _ = launching.ContinueWith(t => CloseQuietlyAsync(t.Result), CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default).Unwrap();
-                    throw;
-                }
+                _renders[_browser] = _renders.GetValueOrDefault(_browser) + 1;
+                return _browser;
             }
-
-            _renders[_browser] = _renders.GetValueOrDefault(_browser) + 1;
-            return _browser;
+            finally
+            {
+                _browserLock.Release();
+            }
         }
         finally
         {
-            _browserLock.Release();
+            if (stale != null) await CloseQuietlyAsync(stale);
         }
     }
 
@@ -259,10 +265,10 @@ internal sealed partial class ChromiumPdfRenderer : IPdfRenderer, IAsyncDisposab
 
     private static partial class Log
     {
-        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF took longer than {Timeout}. The browser is replaced.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF took longer than {Timeout}. The next render launches a fresh browser.")]
         public static partial void TimedOut(ILogger logger, TimeSpan timeout);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF failed. The browser is replaced.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Rendering a PDF failed. The next render launches a fresh browser.")]
         public static partial void Failed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Closing the PDF browser failed.")]

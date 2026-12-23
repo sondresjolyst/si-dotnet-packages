@@ -111,7 +111,7 @@ public sealed class ChromiumPdfRendererTests
         Assert.Equal(FakeBrowser.Pdf, await renderer.RenderAsync("<p>3</p>"));
         Assert.Equal(2, _launched.Count);
         Assert.Equal(1, _launched[0].Disposed);
-        Assert.Contains(_logger.Collector.GetSnapshot(), r => r.Message == "Rendering a PDF failed. The browser is replaced.");
+        Assert.Contains(_logger.Collector.GetSnapshot(), r => r.Message == "Rendering a PDF failed. The next render launches a fresh browser.");
     }
 
     // The first render after the setup hangs until the test lets it go. The second one fails.
@@ -144,6 +144,50 @@ public sealed class ChromiumPdfRendererTests
         Assert.Equal(FakeBrowser.Pdf, await renderer.RenderAsync("<p>3</p>"));
         Assert.Equal(2, _launched.Count);
         Assert.Equal(1, browser.Disposed);
+    }
+
+    [Fact]
+    public async Task Render_AfterTheBrowserCrashedUnderARunningRender_ClosesTheCrashedBrowserOnce()
+    {
+        await using var renderer = Renderer();
+        await renderer.RenderAsync("<p>0</p>");
+        var crashed = _launched[0];
+        var slow = new TaskCompletionSource();
+        crashed.OnSetContent = () => slow.Task;
+        var running = renderer.RenderAsync("<p>1</p>");
+        crashed.Connected = false;
+
+        Assert.Equal(FakeBrowser.Pdf, await renderer.RenderAsync("<p>2</p>").WaitAsync(Bound));
+        slow.SetResult();
+        await Assert.ThrowsAsync<TargetClosedException>(() => running.WaitAsync(Bound));
+
+        Assert.Equal(2, _launched.Count);
+        Assert.Equal(1, crashed.Disposed);
+    }
+
+    [Fact]
+    public async Task Render_ThatFailsOnARetiredBrowser_KeepsTheNewBrowser()
+    {
+        var renderer = Renderer();
+        await renderer.RenderAsync("<p>0</p>");
+        var first = new TaskCompletionSource();
+        var second = new TaskCompletionSource();
+        var calls = 0;
+        _launched[0].OnSetContent = () => Interlocked.Increment(ref calls) == 1 ? first.Task : second.Task;
+        var failsFirst = renderer.RenderAsync("<p>1</p>");
+        var failsSecond = renderer.RenderAsync("<p>2</p>");
+
+        first.SetException(new TargetClosedException("gone", "crash"));
+        await Assert.ThrowsAsync<TargetClosedException>(() => failsFirst.WaitAsync(Bound));
+        await renderer.RenderAsync("<p>3</p>");
+        second.SetException(new TargetClosedException("gone", "crash"));
+        await Assert.ThrowsAsync<TargetClosedException>(() => failsSecond.WaitAsync(Bound));
+        await renderer.RenderAsync("<p>4</p>");
+
+        Assert.Equal(2, _launched.Count);
+        Assert.Equal(1, _launched[0].Disposed);
+        await renderer.DisposeAsync();
+        Assert.Equal(1, _launched[1].Disposed);
     }
 
     [Fact]
