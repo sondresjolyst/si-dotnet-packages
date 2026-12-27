@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.5](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.4...SjolystInnovation.AppKit.Pdf-v2.0.5) (2026-12-27)
+
+
+### Dependencies
+
+* **nuget:** update Microsoft.Extensions.TimeProvider.Testing from 11.0.1 to 11.1.0 ([cf3b6ee](https://github.com/sondresjolyst/si-dotnet-packages/commit/cf3b6ee7a28c947e1259533e71c9ed4b39176ab4))
+* **nuget:** update Microsoft.NET.Test.Sdk from 18.12.0 to 18.13.0 ([cf3b6ee](https://github.com/sondresjolyst/si-dotnet-packages/commit/cf3b6ee7a28c947e1259533e71c9ed4b39176ab4))
+* **nuget:** update PuppeteerSharp from 26.1.0 to 26.3.0 ([cf3b6ee](https://github.com/sondresjolyst/si-dotnet-packages/commit/cf3b6ee7a28c947e1259533e71c9ed4b39176ab4))
+
 ## [2.0.4](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Pdf-v2.0.3...SjolystInnovation.AppKit.Pdf-v2.0.4) (2026-12-23)
 
 
