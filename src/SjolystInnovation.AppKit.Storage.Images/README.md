@@ -93,8 +93,8 @@ the default list instead of adding to it.
 | `Widths` | 384, 640, 768, 1024, 1366, 1600 | The rendition widths below the image's own width. |
 | `MaxWidth` | 2000 | The widest rendition. A wider image gets one at this width as its largest. |
 | `Quality` | 80 | The WebP quality from 1 to 100. |
-| `MaxSourceDimension` | 8000 | The longest side of the bitmap that renditions are made from. A larger JPEG or WebP image is decoded at a reduced size. A larger PNG or GIF image is refused. |
-| `MaxSourcePixels` | 40,000,000 | The most pixels of the bitmap that renditions are made from. A larger JPEG or WebP image is decoded at a reduced size. A larger PNG or GIF image is refused. |
+| `MaxSourceDimension` | 8000 | The longest side of the bitmap that renditions are made from. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. |
+| `MaxSourcePixels` | 40,000,000 | The most pixels of the bitmap that renditions are made from. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. |
 | `MaxImageDimension` | 32768 | The longest side of an image that is accepted at all. A larger image is refused before it is decoded. |
 | `MaxImagePixels` | 250,000,000 | The most pixels of an image that is accepted at all, above the 200 megapixels of the largest phone cameras. A larger image is refused before it is decoded. |
 | `MaxConcurrentDecodes` | 2 | The most images decoded and encoded at the same time, which bounds the memory they take. |
@@ -130,8 +130,8 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
   largest rendition when none is that wide or `w` is missing. The answer is cached for a year as
   `immutable`, because a new upload always gets a new id.
 - If an image has no renditions, as for images stored before every upload got them, the first WebP
-  request writes them. A JPEG or WebP image over `MaxSourceDimension` or `MaxSourcePixels` is decoded
-  at a reduced size for them. Until they are written, and for an image that cannot be decoded, the
+  request writes them. A baseline JPEG or opaque lossy WebP image over `MaxSourceDimension` or
+  `MaxSourcePixels` is decoded at a reduced size for them. Until they are written, and for an image that cannot be decoded, the
   original is cached for one hour, so the browser can pick up the renditions later.
 - If the chosen rendition's file is gone from the store, the request writes the missing widths again.
   A rendition whose file is gone is dropped instead when its width is no longer made. If the rewrite
@@ -164,11 +164,15 @@ SkiaSharp build cannot decode it. Every upload gets its WebP renditions before i
 that gets none is refused, and its file is deleted again.
 
 The size comes from the image header before any pixels are decoded. An image over `MaxImageDimension`
-or `MaxImagePixels` is refused outright. A JPEG or WebP image decodes at a reduced size when it is much
-wider than `MaxWidth`, or when its full size is over `MaxSourceDimension` or `MaxSourcePixels`. A 200
-megapixel phone photo decodes at an eighth of its size. A PNG or GIF image decodes at full size and is
-then resized, so one over `MaxSourceDimension` or `MaxSourcePixels` is refused. An animated GIF gets
-renditions of its first frame.
+or `MaxImagePixels` is refused outright.
+
+A baseline JPEG, with all its color components in one scan, and an opaque lossy WebP decode in rows at
+a reduced size. They decode smaller when they are much wider than `MaxWidth`, or when their full size
+is over `MaxSourceDimension` or `MaxSourcePixels`. A 200 megapixel phone photo decodes at an eighth of
+its size. Other images keep their full size in memory while they decode, whatever the scale: PNG, GIF,
+progressive or multi-scan JPEG, and lossless, transparent, or animated WebP. The package reads which
+kind an upload is from its bytes, and refuses one of these over `MaxSourceDimension` or
+`MaxSourcePixels`. An animated GIF gets renditions of its first frame.
 
 Dimensions and renditions follow the EXIF orientation, all eight of them, so a portrait photo from a
 phone is stored as portrait. Widths count as displayed, so a phone photo taken upright still gets a

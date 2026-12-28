@@ -149,13 +149,13 @@ internal sealed partial class ImageProcessor(
     /// <summary>
     /// Decodes a stored original, oriented as displayed. The size comes from the header before any pixels
     /// are decoded, and an image over <see cref="AppKitContentImagesOptions.MaxImageDimension"/> or
-    /// <see cref="AppKitContentImagesOptions.MaxImagePixels"/> is refused outright. A codec that can scale,
-    /// such as JPEG or WebP, decodes at the smallest power-of-two reduction whose displayed width is still at
-    /// least <see cref="AppKitContentImagesOptions.MaxWidth"/>. It decodes smaller still when that bitmap is
-    /// over <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> or
-    /// <see cref="AppKitContentImagesOptions.MaxSourcePixels"/>. A codec that cannot scale, such as PNG or
-    /// GIF, decodes at full size, so such an image over those limits is refused. No bitmap over those limits
-    /// is allocated.
+    /// <see cref="AppKitContentImagesOptions.MaxImagePixels"/> is refused outright. An image whose decoder
+    /// holds it whole in memory, as <see cref="DecodeKind"/> reads from its bytes, is refused when its full
+    /// size is over <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> or
+    /// <see cref="AppKitContentImagesOptions.MaxSourcePixels"/>. A codec that can scale decodes at the
+    /// smallest power-of-two reduction whose displayed width is still at least
+    /// <see cref="AppKitContentImagesOptions.MaxWidth"/>, and smaller still when that bitmap is over those
+    /// limits. No bitmap over those limits is allocated.
     /// </summary>
     /// <returns>The bitmap, or <c>null</c> with the refusal when the file cannot be decoded or is over a size limit.</returns>
     private async Task<(SKBitmap? Bitmap, string? Refusal)> DecodeAsync(string storedPath, CancellationToken cancellationToken)
@@ -180,6 +180,15 @@ internal sealed partial class ImageProcessor(
         {
             LogTooLarge(storedPath, info.Width, info.Height);
             return (null, $"The image exceeds the {DescribePixels(_options.MaxImagePixels)} limit.");
+        }
+        // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
+        string? buffered;
+        await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
+            buffered = DecodeKind.Buffered(raw, codec.EncodedFormat);
+        if (buffered is not null && !FitsBitmap(info.Size))
+        {
+            LogTooLarge(storedPath, info.Width, info.Height);
+            return (null, OverBitmapLimits(info.Size, buffered));
         }
 
         // The renditions are as wide as the image is displayed, so a quarter turn measures the stored height.
@@ -206,10 +215,7 @@ internal sealed partial class ImageProcessor(
         if (!FitsBitmap(size))
         {
             LogTooLarge(storedPath, info.Width, info.Height);
-            var format = FormatName(codec.EncodedFormat);
-            return (null, (long)info.Width * info.Height > _options.MaxSourcePixels
-                ? $"The image exceeds the {DescribePixels(_options.MaxSourcePixels)} limit for {format} files."
-                : string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxSourceDimension} pixel limit per side for {format} files."));
+            return (null, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
         }
 
         var decodeInfo = new SKImageInfo(size.Width, size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
@@ -232,6 +238,11 @@ internal sealed partial class ImageProcessor(
     private bool FitsBitmap(SKSizeI size) =>
         size.Width <= _options.MaxSourceDimension && size.Height <= _options.MaxSourceDimension
         && (long)size.Width * size.Height <= _options.MaxSourcePixels;
+
+    private string OverBitmapLimits(SKSizeI size, string encoding) =>
+        (long)size.Width * size.Height > _options.MaxSourcePixels
+            ? $"The image exceeds the {DescribePixels(_options.MaxSourcePixels)} limit for {encoding} files."
+            : string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxSourceDimension} pixel limit per side for {encoding} files.");
 
     private static string DescribePixels(long pixels) =>
         pixels % 1_000_000 == 0

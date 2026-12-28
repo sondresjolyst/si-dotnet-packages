@@ -11,10 +11,15 @@ namespace SjolystInnovation.AppKit.Storage.Images.Tests;
 [CollectionDefinition(nameof(MemoryMeasured), DisableParallelization = true)]
 public sealed class MemoryMeasured;
 
-/// <summary>Records the largest working set of the process while it is alive.</summary>
+/// <summary>
+/// Records the largest working set of the process while it is alive, which counts the native memory a
+/// decoder writes, and the managed bytes allocated meanwhile.
+/// </summary>
 internal sealed class PeakMemory : IDisposable
 {
     private readonly long _baseline;
+    private readonly long _allocatedBefore;
+    private long _allocated;
     private readonly Thread _thread;
     private long _peak;
     private volatile bool _stop;
@@ -26,6 +31,7 @@ internal sealed class PeakMemory : IDisposable
         GC.Collect();
         using var process = Process.GetCurrentProcess();
         _baseline = _peak = process.WorkingSet64;
+        _allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         _thread = new Thread(() =>
         {
             using var sampled = Process.GetCurrentProcess();
@@ -49,10 +55,25 @@ internal sealed class PeakMemory : IDisposable
         }
     }
 
+    /// <summary>The managed bytes allocated meanwhile.</summary>
+    public long Allocated
+    {
+        get
+        {
+            Dispose();
+            return _allocated;
+        }
+    }
+
     public void Dispose()
     {
+        if (_stop)
+            return;
         _stop = true;
-        _thread.Join();
+        _allocated = GC.GetTotalAllocatedBytes(precise: true) - _allocatedBefore;
+        // The sampler sleeps a millisecond at a time, so it stops at once.
+        if (!_thread.Join(TimeSpan.FromSeconds(10)))
+            throw new TimeoutException("The memory sampler did not stop.");
     }
 }
 
@@ -78,24 +99,25 @@ public sealed class LargeImageTests
     private static async Task<JsonElement> JsonAsync(HttpResponseMessage response) =>
         JsonElement.Parse(await response.Content.ReadAsStringAsync());
 
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task A_48_megapixel_jpeg_gets_renditions_at_a_reduced_decode_and_the_webp_route_serves_webp()
     {
         var photo = PhonePhoto.Value;
         await using var app = await TestApp.StartAsync(storage: LargeUploads);
 
         HttpResponseMessage upload;
-        long growth;
+        long growth, allocated;
         using (var memory = new PeakMemory())
         {
             upload = await app.SendAsync(HttpMethod.Post, Base, Form(photo, "IMG_0001.jpg"));
-            growth = memory.Growth;
+            (growth, allocated) = (memory.Growth, memory.Allocated);
         }
 
         Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
         var id = (await JsonAsync(upload)).GetProperty("id").GetString()!;
         // The full-size bitmap alone would be 186 MB.
         Assert.True(growth < 100 * MB, $"The working set grew {growth / MB} MB.");
+        Assert.True(allocated < 50 * MB, $"{allocated / MB} MB were allocated.");
         var image = await app.WithDbAsync(db => db.Set<ContentImage>().Include(i => i.Variants).SingleAsync());
         Assert.Equal((8064, 6048), (image.Width, image.Height));
         Assert.Equal([384, 640, 768, 1024, 1366, 1600, 2000], image.Variants.Select(v => v.Width).Order());
@@ -107,7 +129,7 @@ public sealed class LargeImageTests
         Assert.Equal((2000, 1500), TestImages.SizeOf(await webp.Content.ReadAsByteArrayAsync()));
     }
 
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task A_48_megapixel_jpeg_stored_without_renditions_gets_them_on_the_first_webp_request()
     {
         await using var app = await TestApp.StartAsync(storage: LargeUploads);
@@ -124,7 +146,7 @@ public sealed class LargeImageTests
         Assert.False(app.Backfill.HasFailed(id));
     }
 
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task A_long_screenshot_jpeg_over_the_pixel_cap_decodes_at_half_size()
     {
         // 48 megapixels, but only 3000 wide, so a decode at MaxWidth would still be over the cap.
@@ -136,7 +158,7 @@ public sealed class LargeImageTests
         Assert.Equal([384, 640, 768, 1024, 1366, 1500], image.Variants.Select(v => v.Width).Order());
     }
 
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task A_100_megapixel_png_is_refused_before_it_is_decoded_and_leaves_nothing()
     {
         // About 100 KB on disk, 400 MB as a bitmap.
@@ -158,7 +180,32 @@ public sealed class LargeImageTests
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
     }
 
-    [Theory]
+    [Theory(Timeout = 120_000)]
+    [InlineData("progressive", "The image exceeds the 40 megapixel limit for progressive JPEG files.")]
+    [InlineData("lossless", "The image exceeds the 40 megapixel limit for lossless WebP files.")]
+    public async Task An_image_whose_decoder_holds_it_whole_is_refused_over_the_pixel_cap_before_it_is_decoded(string kind, string expected)
+    {
+        // The progressive JPEG is 230 KB on disk and takes 240 MB of coefficients to decode.
+        var file = kind == "progressive" ? TestImages.ProgressiveJpeg(12_000, 10_000) : TestImages.Webp(8000, 6000, lossless: true);
+        await using var app = await TestApp.StartAsync(storage: LargeUploads);
+
+        HttpResponseMessage response;
+        long growth, allocated;
+        using (var memory = new PeakMemory())
+        {
+            response = await app.SendAsync(HttpMethod.Post, Base, Form(file, "big.img"));
+            (growth, allocated) = (memory.Growth, memory.Allocated);
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(expected, (await JsonAsync(response)).GetProperty("title").GetString());
+        Assert.True(growth < 100 * MB, $"The working set grew {growth / MB} MB.");
+        Assert.True(allocated < 50 * MB, $"{allocated / MB} MB were allocated.");
+        Assert.Empty(app.Files());
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+    }
+
+    [Theory(Timeout = 120_000)]
     [InlineData("png", "The image exceeds the 32768 pixel limit per side.")]
     [InlineData("jpeg", "The image exceeds the 250 megapixel limit.")]
     public async Task A_crafted_header_over_the_image_limits_is_refused_before_it_is_decoded(string kind, string expected)

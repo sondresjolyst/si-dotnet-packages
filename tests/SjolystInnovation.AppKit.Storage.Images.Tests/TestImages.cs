@@ -112,6 +112,49 @@ internal static class TestImages
         throw new InvalidOperationException("The JPEG has no baseline frame header.");
     }
 
+    /// <summary>
+    /// A grayscale progressive JPEG with only its DC scan, every coefficient zero. It takes about a thirty-second
+    /// of a byte a pixel on disk, while the decoder keeps two bytes a pixel of coefficients.
+    /// </summary>
+    public static byte[] ProgressiveJpeg(int width, int height)
+    {
+        var jpeg = new List<byte> { 0xFF, 0xD8 };
+        void Segment(byte marker, params byte[] body)
+        {
+            jpeg.AddRange([0xFF, marker, (byte)((body.Length + 2) >> 8), (byte)(body.Length + 2)]);
+            jpeg.AddRange(body);
+        }
+        Segment(0xDB, [0, .. Enumerable.Repeat((byte)1, 64)]);
+        Segment(0xC2, 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 1, 1, 0x11, 0);
+        // One Huffman code, a single 0 bit, for a DC difference of zero.
+        Segment(0xC4, [0, 1, .. new byte[15], 0]);
+        Segment(0xDA, 1, 1, 0, 0, 0, 0);
+        var blocks = (long)((width + 7) / 8) * ((height + 7) / 8);
+        jpeg.AddRange(new byte[(blocks + 7) / 8]);
+        jpeg.AddRange([0xFF, 0xD9]);
+        return jpeg.ToArray();
+    }
+
+    /// <summary>Encodes the marked image as WebP, lossless or lossy.</summary>
+    public static byte[] Webp(int width, int height, bool lossless = false, bool transparent = false)
+    {
+        using var bitmap = Marked(width, height);
+        if (transparent)
+            bitmap.Erase(SKColors.Transparent, new SKRectI(0, 0, width / 4, height / 4));
+        using var pixels = bitmap.PeekPixels();
+        using var data = pixels.Encode(new SKWebpEncoderOptions(lossless ? SKWebpEncoderCompression.Lossless : SKWebpEncoderCompression.Lossy, lossless ? 0 : 80))
+            ?? throw new InvalidOperationException("SkiaSharp did not encode the WebP.");
+        return data.ToArray();
+    }
+
+    /// <summary>Adds an EXIF segment that holds a baseline thumbnail JPEG, as phone cameras write.</summary>
+    public static byte[] WithThumbnail(byte[] jpeg)
+    {
+        byte[] payload = [.. "Exif"u8, 0, 0, .. Jpeg(160, 120)];
+        var length = payload.Length + 2;
+        return [.. jpeg[..2], 0xFF, 0xE1, (byte)(length >> 8), (byte)length, .. payload, .. jpeg[2..]];
+    }
+
     /// <summary>A file with a PNG signature that no decoder can read.</summary>
     public static byte[] BrokenPng() => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, .. "this is not really an image"u8];
 

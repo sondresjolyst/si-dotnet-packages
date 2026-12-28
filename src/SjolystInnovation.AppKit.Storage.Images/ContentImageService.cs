@@ -38,14 +38,15 @@ public sealed class AppKitContentImagesOptions
 
     /// <summary>
     /// The longest side in pixels of the bitmap that renditions are made from, which bounds the memory a
-    /// decode takes. A larger JPEG or WebP image is decoded at a reduced size. A larger PNG or GIF image is
-    /// refused. Defaults to 8000.
+    /// decode takes. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other
+    /// larger image is refused. Defaults to 8000.
     /// </summary>
     public int MaxSourceDimension { get; set; } = 8000;
 
     /// <summary>
-    /// The most pixels, width times height, of the bitmap that renditions are made from. A larger JPEG or
-    /// WebP image is decoded at a reduced size. A larger PNG or GIF image is refused. Defaults to 40,000,000.
+    /// The most pixels, width times height, of the bitmap that renditions are made from. A larger baseline
+    /// JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused.
+    /// Defaults to 40,000,000.
     /// </summary>
     public long MaxSourcePixels { get; set; } = 40_000_000;
 
