@@ -149,6 +149,7 @@ public static class AppKitContentImages
                 store.Allowed = AppKitFileKinds.Images;
             });
         services.TryAddSingleton<ImageProcessor>();
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<VariantBackfill>();
         services.TryAddScoped<IContentImageService, ContentImageService<TContext>>();
         return services;
@@ -209,15 +210,20 @@ internal sealed class ContentImageService<TContext>(
     public async Task DeleteAsync(ContentImage image, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(image);
-        var paths = await db.Set<ContentImageVariant>()
-            .Where(v => v.ContentImageId == image.Id)
-            .Select(v => v.StoredPath)
-            .ToListAsync(cancellationToken);
-        paths.AddRange(image.Variants.Select(v => v.StoredPath));
-        paths.Add(image.StoredPath);
+        List<string> paths;
+        // The lock keeps a rewrite of lost renditions from saving new paths between the read and the delete.
+        using (await backfill.LockAsync(image.Id, cancellationToken))
+        {
+            paths = await db.Set<ContentImageVariant>()
+                .Where(v => v.ContentImageId == image.Id)
+                .Select(v => v.StoredPath)
+                .ToListAsync(cancellationToken);
+            paths.AddRange(image.Variants.Select(v => v.StoredPath));
+            paths.Add(image.StoredPath);
 
-        db.Set<ContentImage>().Remove(image);
-        await db.SaveChangesAsync(cancellationToken);
+            db.Set<ContentImage>().Remove(image);
+            await db.SaveChangesAsync(cancellationToken);
+        }
 
         // The rows are gone, so the files go too, even after a cancel.
         foreach (var path in paths.Distinct())
@@ -236,6 +242,24 @@ internal sealed class ContentImageService<TContext>(
             throw new InvalidOperationException("DeleteOrphansAsync cannot run inside an open transaction. Call it after the commit.");
 
         var foreignKeys = ReferencingForeignKeys(db.Model).ToList();
+        // The image locks keep a rewrite of lost renditions from saving new paths between the load and the
+        // delete. They are taken in id order, so two cleanups with overlapping ids cannot deadlock.
+        var locks = new List<IDisposable>();
+        try
+        {
+            foreach (var id in candidates.Order(StringComparer.Ordinal))
+                locks.Add(await backfill.LockAsync(id, cancellationToken));
+            return await DeleteOrphansLockedAsync(candidates, foreignKeys, cancellationToken);
+        }
+        finally
+        {
+            foreach (var held in locks)
+                held.Dispose();
+        }
+    }
+
+    private async Task<int> DeleteOrphansLockedAsync(List<string> candidates, List<IForeignKey> foreignKeys, CancellationToken cancellationToken)
+    {
         // The files of every image an attempt tried to delete. A later attempt deletes those files too
         // when the row is gone, as after a commit whose reply never arrived.
         var tried = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -397,47 +421,109 @@ internal sealed class ContentImageService<TContext>(
 
     /// <summary>
     /// Gets an image's renditions and writes them first when it has none, as for images uploaded before
-    /// renditions existed. An image that failed to decode before is not tried again.
+    /// renditions existed. With <paramref name="heal"/> set, the renditions whose files are gone are written
+    /// again, and such a rendition is dropped when its width is no longer made. An image that failed to
+    /// decode before is not tried again, and a failed rewrite waits <see cref="VariantBackfill.HealRetryAfter"/>.
+    /// The waits for the image's lock and for a decode slot follow <paramref name="cancellationToken"/>. Once
+    /// the slot is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
+    /// request goes away, and it stops when the app stops. The rows are saved without a token, so a save that
+    /// went through is never undone by deleting its files.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
-        DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken)
+        DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
+        bool heal = false)
     {
-        if (backfill.HasFailed(imageId))
+        if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
             return [];
         using var _ = await backfill.LockAsync(imageId, cancellationToken);
         var generated = new List<GeneratedVariant>();
         var rows = new List<ContentImageVariant>();
+        List<ContentImageVariant> existing = [];
+        var decoding = false;
         try
         {
-            var existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
-            if (existing.Count > 0 || backfill.HasFailed(imageId))
+            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
+            // A request that waited for the lock does not try again what the request before it just failed.
+            if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
+                return existing;
+            var missing = new List<ContentImageVariant>();
+            if (heal)
+            {
+                foreach (var row in existing)
+                {
+                    if (!await store.ExistsAsync(row.StoredPath, cancellationToken))
+                        missing.Add(row);
+                }
+            }
+            if (existing.Count > 0 && missing.Count == 0)
                 return existing;
 
-            var result = await processor.GenerateWebpVariantsAsync(storedPath, cancellationToken);
-            generated.AddRange(result.Variants);
-            if (generated.Count == 0)
+            VariantResult result;
+            using (await processor.WaitForDecodeSlotAsync(cancellationToken))
             {
-                // Only a file that cannot be decoded is remembered. A passing error gets another try.
-                if (result.Undecodable)
-                    backfill.RememberFailure(imageId);
-                return [];
+                decoding = true;
+                using var timeout = new CancellationTokenSource(backfill.WriteTimeout, backfill.Time);
+                using var work = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, backfill.Stopping);
+                result = await processor.GenerateInSlotAsync(storedPath, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
             }
-            rows.AddRange(generated.Select(g => Row(imageId, g)));
-            db.Set<ContentImageVariant>().AddRange(rows);
-            await db.SaveChangesAsync(cancellationToken);
-            return rows;
+            generated.AddRange(result.Variants);
+            if (existing.Count == 0)
+            {
+                if (generated.Count == 0)
+                {
+                    // Only a file that cannot be decoded is remembered. A passing error gets another try.
+                    if (result.Undecodable)
+                        backfill.RememberFailure(imageId);
+                    return [];
+                }
+                rows.AddRange(generated.Select(g => Row(imageId, g)));
+                db.Set<ContentImageVariant>().AddRange(rows);
+                await db.SaveChangesAsync(CancellationToken.None);
+                return rows;
+            }
+
+            if (result.Undecodable)
+            {
+                backfill.RememberFailure(imageId);
+                return existing;
+            }
+
+            // Each missing rendition takes the new file of its width. One whose width the options no longer
+            // make for this original is dropped. One that was not written stays, and the rewrite counts as failed.
+            var decoded = result.Widths.Count > 0;
+            var failed = !decoded;
+            foreach (var row in missing)
+            {
+                var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
+                if (fresh is not null)
+                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                else if (decoded && !result.Widths.Contains(row.Width))
+                    db.Remove(row);
+                else
+                    failed = true;
+            }
+            await db.SaveChangesAsync(CancellationToken.None);
+            generated.Clear();
+            if (failed)
+                backfill.RememberHealFailure(imageId);
+            else
+                backfill.ForgetHealFailure(imageId);
+            return existing.Where(r => db.Entry(r).State != EntityState.Detached).ToList();
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
         catch (Exception)
 #pragma warning restore CA1031
         {
             // No row records these renditions, so their files go too.
-            foreach (var row in rows)
+            foreach (var row in rows.Concat(existing))
                 db.Entry(row).State = EntityState.Detached;
             foreach (var variant in generated)
                 await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
-            if (cancellationToken.IsCancellationRequested)
+            // A request that went away before its decode started tried nothing, so nothing is remembered.
+            if (!decoding && cancellationToken.IsCancellationRequested)
                 throw;
+            if (heal && decoding)
+                backfill.RememberHealFailure(imageId);
             return [];
         }
     }

@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace SjolystInnovation.AppKit.Storage.Images.Tests;
 
@@ -103,6 +104,44 @@ public sealed class DeadlockOnFirstSave : ISaveChangesInterceptor, IDbCommandInt
     }
 }
 
+/// <summary>Wraps the image store, so a test can fail writes, as a full disk would, or hold them.</summary>
+public sealed class FlakyStore(IAppKitFileStore inner) : IAppKitFileStore
+{
+    public bool FailWrites { get; set; }
+
+    /// <summary>A file name the store refuses, as it refuses a rendition over the size limit.</summary>
+    public string? Refuse { get; set; }
+
+    /// <summary>While set, every write waits for it.</summary>
+    public TaskCompletionSource? Hold { get; set; }
+
+    /// <summary>Completes when a write starts after <see cref="HoldWrites"/>.</summary>
+    public TaskCompletionSource WriteStarted { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Makes the next writes wait for <see cref="Hold"/>.</summary>
+    public TaskCompletionSource HoldWrites()
+    {
+        WriteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public async Task<StoredFile> SaveAsync(Stream content, string fileName, CancellationToken cancellationToken = default)
+    {
+        WriteStarted.TrySetResult();
+        if (Hold is { } hold)
+            await hold.Task;
+        if (fileName == Refuse)
+            throw new AppKitFileRefusedException();
+        return FailWrites ? throw new IOException("The disk is full.") : await inner.SaveAsync(content, fileName, cancellationToken);
+    }
+
+    public Task<Stream> OpenReadAsync(string storedPath, CancellationToken cancellationToken = default) => inner.OpenReadAsync(storedPath, cancellationToken);
+
+    public Task<bool> ExistsAsync(string storedPath, CancellationToken cancellationToken = default) => inner.ExistsAsync(storedPath, cancellationToken);
+
+    public Task DeleteAsync(string storedPath, CancellationToken cancellationToken = default) => inner.DeleteAsync(storedPath, cancellationToken);
+}
+
 /// <summary>Signs a request in with the roles in <c>X-Test-Roles</c>.</summary>
 internal sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
@@ -129,7 +168,9 @@ public sealed class TestApp : IAsyncDisposable
 
     public string Root { get; } = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}");
     public FailingSaves Saves { get; } = new();
+    public FakeTimeProvider Time { get; } = new();
     public HttpClient Client { get; private set; } = default!;
+    public FlakyStore Flaky => (FlakyStore)Store;
     public IServiceProvider Services => _host.Services;
 
     /// <summary>
@@ -139,7 +180,7 @@ public sealed class TestApp : IAsyncDisposable
     /// when <paramref name="retryOnFailure"/> is set. <paramref name="interceptor"/> goes on every context.
     /// </summary>
     public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false,
-        string? postgres = null, IInterceptor? interceptor = null, bool retryOnFailure = false)
+        string? postgres = null, IInterceptor? interceptor = null, bool retryOnFailure = false, bool flaky = false)
     {
         var app = new TestApp();
         if (file)
@@ -176,7 +217,15 @@ public sealed class TestApp : IAsyncDisposable
                         if (interceptor is not null)
                             o.AddInterceptors(interceptor);
                     });
+                    s.AddSingleton<TimeProvider>(app.Time);
                     s.AddAppKitContentImages<TestDbContext>(configuration.GetSection("Storage"));
+                    if (flaky)
+                    {
+                        var store = s.Single(d => d.IsKeyedService && Equals(d.ServiceKey, AppKitContentImages.StoreName) && d.ServiceType == typeof(IAppKitFileStore));
+                        var factory = store.KeyedImplementationFactory!;
+                        s.Remove(store);
+                        s.AddKeyedSingleton<IAppKitFileStore>(AppKitContentImages.StoreName, (sp, key) => new FlakyStore((IAppKitFileStore)factory(sp, key)));
+                    }
                     s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
                     s.AddAuthorization(o =>
                     {
@@ -201,6 +250,9 @@ public sealed class TestApp : IAsyncDisposable
     }
 
     public IAppKitFileStore Store => Services.GetRequiredKeyedService<IAppKitFileStore>(AppKitContentImages.StoreName);
+
+    /// <summary>Signals the app to stop, as a pod shutdown does. The test server keeps serving until disposed.</summary>
+    public void StopApplication() => Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
 
     internal ImageProcessor Processor => Services.GetRequiredService<ImageProcessor>();
 
