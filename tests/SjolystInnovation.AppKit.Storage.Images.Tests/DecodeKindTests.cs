@@ -275,18 +275,40 @@ public class DecodeKindTests
     }
 
     [Fact]
-    public void An_animated_frame_counts_its_alpha_at_the_size_of_its_vp8_bitstream()
+    public void An_animated_frame_reads_its_alpha_at_the_frame_size_on_a_larger_canvas()
     {
-        // The frame header and the canvas say 1 by 1, the VP8 bitstream 256 by 256. The alpha stream has a
-        // group for each 4 by 4 tile of 256 by 256, which reads right only at that size.
+        // The alpha stream's predictor image and its group for each 4 by 4 tile read right only at 256 by 256.
+        var animated = TestImages.AnimatedAlphaFrame(256, 256, 1024, 1024);
+
+        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(1024, 1024), animated.Length).WorkingBytes;
+
+        Assert.InRange(working, 4096L * (5 * 256 * 4 + 568), 4096L * (5 * 256 * 4 + 568) + (10 << 20));
+    }
+
+    [Fact]
+    public void An_animated_frame_whose_header_size_differs_from_its_vp8_size_gets_no_estimate()
+    {
+        // The VP8 bitstream and the alpha stream are 256 by 256, which reads right, but the frame header says 512.
+        var animated = TestImages.AnimatedAlphaFrame(256, 256, 1024, 1024);
+        // The ANMF payload starts at byte 52, after the RIFF header and the VP8X and ANIM chunks. Its width less one is at 58.
+        animated[58] = 0xFF;
+        animated[59] = 0x01;
+
+        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(1024, 1024), animated.Length).WorkingBytes;
+
+        Assert.Equal(DecodeKind.Unbounded, working);
+    }
+
+    [Fact]
+    public void An_animated_frame_with_two_image_chunks_gets_no_estimate()
+    {
         var lossy = TestImages.Webp(256, 256);
-        var groups = TestImages.ManyGroupsWebp(256, 256);
-        byte[] alpha = [1, .. groups.AsSpan(20 + 5)];
-        var animated = TestImages.AnimatedFrame([.. TestImages.Chunk("ALPH"u8, alpha), .. lossy.AsSpan(12)], 1, 1, 1, 1);
+        var lossless = TestImages.ManyGroupsWebp(256, 256);
+        var animated = TestImages.AnimatedFrame([.. lossy.AsSpan(12), .. lossless.AsSpan(12)], 256, 256, 256, 256);
 
-        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(1, 1), animated.Length).WorkingBytes;
+        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), animated.Length).WorkingBytes;
 
-        Assert.InRange(working, 4096L * (5 * 256 * 4 + 568), 4096L * (5 * 256 * 4 + 568) + (2 << 20));
+        Assert.Equal(DecodeKind.Unbounded, working);
     }
 
     [Fact]

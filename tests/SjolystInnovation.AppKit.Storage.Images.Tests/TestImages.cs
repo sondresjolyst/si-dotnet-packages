@@ -268,7 +268,7 @@ internal static class TestImages
     /// 256-entry table for each code and keeps a group record of 568 bytes. With <paramref name="deep"/> set,
     /// each group's green code has 48 symbols of 9 bits, which take 24 second-level tables of 2 entries.
     /// </summary>
-    public static byte[] ManyGroupsWebp(int width, int height, bool deep = false)
+    public static byte[] ManyGroupsWebp(int width, int height, bool deep = false, bool predictor = false)
     {
         var bits = new LsbWriter();
         bits.Put(0x2F, 8);
@@ -276,7 +276,15 @@ internal static class TestImages
         bits.Put((uint)(height - 1), 14);
         bits.Put(0, 1);
         bits.Put(0, 3);
-        // No transform, no color cache, then an entropy image at 4 by 4 tiles.
+        // With predictor set, a predictor transform at 4 by 4 tiles, whose image size follows the image's.
+        if (predictor)
+        {
+            bits.Put(1, 1);
+            bits.Put(0, 2);
+            bits.Put(0, 3);
+            OneSymbolImage(bits);
+        }
+        // No more transforms, no color cache, then an entropy image at 4 by 4 tiles.
         bits.Put(0, 1);
         bits.Put(0, 1);
         bits.Put(1, 1);
@@ -444,6 +452,20 @@ internal static class TestImages
         file[28] = (byte)((canvasHeight - 1) >> 8);
         file[29] = (byte)((canvasHeight - 1) >> 16);
         return file;
+    }
+
+    /// <summary>
+    /// An animated WebP whose one frame is a lossy image with lossless alpha: a VP8 bitstream and an ALPH
+    /// stream with a predictor transform and a prefix code group for each 4 by 4 tile, both at the frame size,
+    /// on a canvas of its own size.
+    /// </summary>
+    public static byte[] AnimatedAlphaFrame(int frameWidth, int frameHeight, int canvasWidth, int canvasHeight, int? vp8Width = null)
+    {
+        var lossy = Webp(vp8Width ?? frameWidth, frameHeight);
+        var groups = ManyGroupsWebp(frameWidth, frameHeight, predictor: true);
+        // The ALPH payload: a header byte for lossless compression, then the VP8L stream after its 5-byte header.
+        byte[] alpha = [1, .. groups.AsSpan(20 + 5)];
+        return AnimatedFrame([.. Chunk("ALPH"u8, alpha), .. lossy.AsSpan(12)], frameWidth, frameHeight, canvasWidth, canvasHeight);
     }
 
     /// <summary>An animated WebP of one frame, the VP8L stream of <paramref name="lossless"/>.</summary>

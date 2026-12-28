@@ -267,7 +267,7 @@ internal sealed partial class ImageProcessor(
             LogOverBudget(storedPath, Cost(candidates[^1], 1), _options.MaxDecodeBytes);
             return DecodePlan.Refused(storedPath, kind.Buffered is null
                 ? $"The image is too large to convert. {MakeSmaller}"
-                : $"The image is too large to convert as a {kind.Buffered} file. {SaveAsJpeg}");
+                : $"The image is too large to convert as {Article(kind.Buffered)} {kind.Buffered} file. {SaveAsJpeg}");
         }
 #pragma warning disable CA1031 // The plan reports the failure. An upload is then refused, and a backfill tries again later.
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -497,6 +497,9 @@ internal sealed partial class ImageProcessor(
         if (NativeHeap.Trim() is { } reason)
             LogTrimUnavailable(reason);
     }
+
+    // The article before an encoding's name, such as an animated WebP.
+    private static string Article(string encoding) => "aeiou".Contains(encoding[0], StringComparison.Ordinal) ? "an" : "a";
 
     private bool FitsBitmap(SKSizeI size) =>
         size.Width <= _options.MaxSourceDimension && size.Height <= _options.MaxSourceDimension

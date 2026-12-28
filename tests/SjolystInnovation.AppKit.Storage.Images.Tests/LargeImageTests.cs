@@ -371,6 +371,38 @@ public sealed class LargeImageTests
         Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
     }
 
+    [Theory(Timeout = 120_000)]
+    [InlineData(1024, true)]
+    [InlineData(256, false)]
+    public async Task An_animated_frame_with_lossless_alpha_on_a_larger_canvas_is_estimated_at_the_frame_size(int side, bool refused)
+    {
+        // The frame's alpha stream has a predictor image and a prefix code group for each 4 by 4 tile of the
+        // frame, on a canvas twice as wide. 65536 groups at 1024 take about 350 MiB.
+        var animated = TestImages.AnimatedAlphaFrame(side, side, 2 * side, 2 * side);
+        await using var app = await TestApp.StartAsync();
+
+        HttpResponseMessage response;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            response = await app.SendAsync(HttpMethod.Post, Base, Form(animated, "animated.webp"));
+            growth = memory.Growth;
+        }
+
+        if (refused)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("The image is too large to convert as an animated WebP file. Save it as a standard JPEG, or make it smaller, and try again.",
+                (await JsonAsync(response)).GetProperty("title").GetString());
+            Assert.True(growth < 50 * MB, $"The working set grew {growth / MB} MB.");
+            return;
+        }
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        var plan = await app.Processor.PlanAsync(stored, CancellationToken.None);
+        Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
+    }
+
     [Fact(Timeout = 180_000)]
     public async Task Two_crafted_images_uploaded_at_once_convert_one_after_the_other_within_the_total()
     {

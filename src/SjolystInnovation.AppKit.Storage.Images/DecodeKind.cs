@@ -283,7 +283,7 @@ internal static class DecodeKind
                     "VP8L" => WebpLossless.MainImageBytes(data, work),
                     "ALPH" => AlphaBytes(data, size.Width, size.Height, work),
                     // Each frame is decoded on its own, so the largest one counts.
-                    "ANMF" => FrameBytes(data, size, work) is { } frame ? Math.Max(0, frame - lossless) : null,
+                    "ANMF" => FrameBytes(data, work) is { } frame ? Math.Max(0, frame - lossless) : null,
                     _ => 0,
                 };
             }
@@ -342,30 +342,20 @@ internal static class DecodeKind
         };
     }
 
-    // An ANMF payload: the frame's position and size, then its ALPH, VP8, or VP8L chunks. The demuxer takes
-    // the size of a lossy frame from its VP8 bitstream, so its alpha plane counts at the largest of that
-    // size, the frame header's, and the canvas.
-    private static long? FrameBytes(ReadOnlySpan<byte> payload, SKSizeI canvas, WebpLossless.Budget work)
+    // An ANMF payload: the frame's position and size, then its ALPH, VP8, or VP8L chunks. libwebp's demuxer
+    // ends the frame at a second image chunk and takes the frame size from the image bitstream, and the
+    // alpha plane decodes at that size. So a lossless alpha stream is read at exactly the VP8 size, and a
+    // frame with alpha but no readable VP8 chunk, more than one image chunk, or a VP8 size other than the
+    // frame header's has no estimate.
+    private static long? FrameBytes(ReadOnlySpan<byte> payload, WebpLossless.Budget work)
     {
         if (payload.Length < 16)
             return null;
-        var width = Math.Max(canvas.Width, (int)(ReadUInt24(payload, 6) + 1));
-        var height = Math.Max(canvas.Height, (int)(ReadUInt24(payload, 9) + 1));
-        for (var at = 16; payload.Length - at >= 8;)
-        {
-            var size = BinaryPrimitives.ReadUInt32LittleEndian(payload[(at + 4)..]);
-            if (size > payload.Length - at - 8)
-                return null;
-            // A VP8 frame header: a 3-byte tag, the start code 9D 01 2A, then 14 bits of width and of height.
-            if (payload.Slice(at, 4).SequenceEqual("VP8 "u8) && size >= 10)
-            {
-                var data = payload.Slice(at + 8, (int)size);
-                width = Math.Max(width, BinaryPrimitives.ReadUInt16LittleEndian(data[6..]) & 0x3FFF);
-                height = Math.Max(height, BinaryPrimitives.ReadUInt16LittleEndian(data[8..]) & 0x3FFF);
-            }
-            at += 8 + (int)size + (int)(size & 1);
-        }
-
+        var frameWidth = (int)(ReadUInt24(payload, 6) + 1);
+        var frameHeight = (int)(ReadUInt24(payload, 9) + 1);
+        int images = 0, vp8Width = 0, vp8Height = 0;
+        var alpha = ReadOnlySpan<byte>.Empty;
+        var hasAlpha = false;
         long total = 0;
         for (var at = 16; at < payload.Length;)
         {
@@ -376,15 +366,39 @@ internal static class DecodeKind
             if (size > payload.Length - at - 8)
                 return null;
             var data = payload.Slice(at + 8, (int)size);
-            long? bytes = fourCc.SequenceEqual("VP8L"u8) ? WebpLossless.MainImageBytes(data, work)
-                : fourCc.SequenceEqual("ALPH"u8) ? AlphaBytes(data, width, height, work)
-                : 0;
-            if (bytes is null)
-                return null;
-            total += bytes.Value;
+            if (fourCc.SequenceEqual("VP8L"u8))
+            {
+                images++;
+                if (WebpLossless.MainImageBytes(data, work) is not { } bytes)
+                    return null;
+                total += bytes;
+            }
+            else if (fourCc.SequenceEqual("VP8 "u8))
+            {
+                images++;
+                // A key frame header: a 3-byte tag with bit 0 clear, the start code 9D 01 2A, then 14 bits of
+                // width and of height.
+                if (data.Length < 10 || (data[0] & 1) != 0 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A)
+                    return null;
+                vp8Width = BinaryPrimitives.ReadUInt16LittleEndian(data[6..]) & 0x3FFF;
+                vp8Height = BinaryPrimitives.ReadUInt16LittleEndian(data[8..]) & 0x3FFF;
+            }
+            else if (fourCc.SequenceEqual("ALPH"u8))
+            {
+                if (hasAlpha || images > 0)
+                    return null;
+                hasAlpha = true;
+                alpha = data;
+            }
             at += 8 + (int)size + (int)(size & 1);
         }
-        return total;
+        if (images > 1)
+            return null;
+        if (!hasAlpha)
+            return total;
+        if (vp8Width == 0 || vp8Width != frameWidth || vp8Height != frameHeight)
+            return null;
+        return AlphaBytes(alpha, vp8Width, vp8Height, work) is { } plane ? total + plane : null;
     }
 
     private static uint ReadUInt24(ReadOnlySpan<byte> data, int at) => (uint)(data[at] | (data[at + 1] << 8) | (data[at + 2] << 16));
