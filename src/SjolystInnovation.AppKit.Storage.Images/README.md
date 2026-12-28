@@ -109,6 +109,7 @@ positive. The image store is also a keyed `IAppKitFileStore` named
 | Route | Who | What it does |
 | --- | --- | --- |
 | `GET {id}?w=` | Everyone | Answers the image. See the serving section. |
+| `GET {id}.webp?w=` | Everyone | Answers the WebP rendition picked by `w`, or the original while there is none, whatever the client accepts. See the serving section. |
 | `GET dimensions?ids=` | Everyone | Answers `id`, `width`, and `height` for up to 100 comma-separated ids. An image without recorded dimensions is measured once and the result kept. Unknown ids and images that cannot be decoded are left out. |
 | `POST` with a form `file` | `Policy` | Saves the image and answers `{ id, url }`. The URL is `PublicBase` and the id. A refused file answers a validation problem keyed by `file`, with the reason as the title too. |
 | `DELETE {id}` | `Policy` | Deletes the image, its renditions, and their files, and answers `204`. |
@@ -120,7 +121,8 @@ positive. The image store is also a keyed `IAppKitFileStore` named
 
 ## Serving
 
-Every image answer has `Vary: Accept` and `X-Content-Type-Options: nosniff`.
+Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}` also have
+`Vary: Accept`.
 
 - If the browser accepts `image/webp`, it gets the smallest rendition at least `w` pixels wide, or the
   largest rendition when none is that wide or `w` is missing. The answer is cached for a year as
@@ -129,6 +131,9 @@ Every image answer has `Vary: Accept` and `X-Content-Type-Options: nosniff`.
   request writes them. Until then, and for an image that cannot be decoded, the original is cached for
   one hour, so the browser can pick up the renditions later.
 - Any other browser gets the original, cached for a year as `immutable`.
+
+`GET {id}.webp` ignores `Accept` and answers every client as a browser that accepts WebP. Use it for a
+client that does not send `Accept: image/webp`, or where a URL needs a file extension.
 
 An image that cannot be decoded, or is over `MaxSourceDimension` or `MaxSourcePixels`, is remembered,
 so later requests do not decode or measure it again. The package remembers the last 1024 such images.

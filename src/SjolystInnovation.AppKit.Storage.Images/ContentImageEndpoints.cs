@@ -35,8 +35,8 @@ public sealed class AppKitContentImagesEndpointOptions
 public static class ContentImageEndpointExtensions
 {
     /// <summary>
-    /// Maps the content image endpoints under <paramref name="prefix"/>. <c>GET {id}</c> and
-    /// <c>GET dimensions</c> are open to everyone. <c>POST</c> and <c>DELETE {id}</c> require
+    /// Maps the content image endpoints under <paramref name="prefix"/>. <c>GET {id}</c>,
+    /// <c>GET {id}.webp</c> and <c>GET dimensions</c> are open to everyone. <c>POST</c> and <c>DELETE {id}</c> require
     /// <see cref="AppKitContentImagesEndpointOptions.Policy"/>.
     /// </summary>
     /// <typeparam name="TContext">Your app's <c>DbContext</c>, which calls <see cref="ContentImagesModelBuilderExtensions.AddAppKitContentImages"/>.</typeparam>
@@ -55,6 +55,7 @@ public static class ContentImageEndpointExtensions
 
         var group = endpoints.MapGroup(prefix);
         group.MapGet("{id}", (string id, HttpContext http, int? w) => ContentImageHandlers<TContext>.GetAsync(id, w, http)).AllowAnonymous();
+        group.MapGet("{id}.webp", (string id, HttpContext http, int? w) => ContentImageHandlers<TContext>.GetWebpAsync(id, w, http)).AllowAnonymous();
         group.MapGet("dimensions", (HttpContext http, string? ids) => ContentImageHandlers<TContext>.DimensionsAsync(ids, http)).AllowAnonymous();
         group.MapPost("", (IFormFile file, HttpContext http) => ContentImageHandlers<TContext>.UploadAsync(file, http, publicBase))
             .RequireAuthorization(options.Policy)
@@ -79,16 +80,15 @@ internal static class ContentImageHandlers<TContext>
         http.RequestServices.GetRequiredKeyedService<IAppKitFileStore>(AppKitContentImages.StoreName);
 
     /// <summary>
-    /// Serves an image. A browser that accepts WebP gets the smallest rendition at least <paramref name="w"/>
-    /// pixels wide, or the largest. Renditions that are missing are written first. Any other browser gets the
-    /// original.
+    /// Serves an image. A browser that accepts WebP gets the rendition that <see cref="ServeWebpAsync"/> picks.
+    /// Any other browser gets the original.
     /// </summary>
     public static async Task<IResult> GetAsync(string id, int? w, HttpContext http)
     {
         var db = http.RequestServices.GetRequiredService<TContext>();
         var store = Store(http);
-        var image = await db.Set<ContentImage>().AsNoTracking().Include(i => i.Variants).FirstOrDefaultAsync(i => i.Id == id, http.RequestAborted);
-        if (image is null || !await store.ExistsAsync(image.StoredPath, http.RequestAborted))
+        var image = await FindAsync(db, store, id, http);
+        if (image is null)
             return TypedResults.NotFound();
 
         http.Response.Headers.Vary = "Accept";
@@ -96,26 +96,52 @@ internal static class ContentImageHandlers<TContext>
 
         var acceptsWebp = http.Request.Headers.Accept.ToString().Contains("image/webp", StringComparison.OrdinalIgnoreCase);
         if (acceptsWebp)
-        {
-            var variants = image.Variants.Count > 0
-                ? image.Variants.ToList()
-                : await ContentImageService<TContext>.EnsureVariantsAsync(db,
-                    http.RequestServices.GetRequiredService<ImageProcessor>(),
-                    http.RequestServices.GetRequiredService<VariantBackfill>(),
-                    store, image.Id, image.StoredPath, http.RequestAborted);
-
-            var chosen = PickVariant(variants, w);
-            if (chosen is not null && await store.ExistsAsync(chosen.StoredPath, http.RequestAborted))
-            {
-                http.Response.Headers.CacheControl = ImmutableCache;
-                return TypedResults.File(await store.OpenReadAsync(chosen.StoredPath, http.RequestAborted), "image/webp");
-            }
-
-            http.Response.Headers.CacheControl = ShortCache;
-            return TypedResults.File(await store.OpenReadAsync(image.StoredPath, http.RequestAborted), image.ContentType);
-        }
+            return await ServeWebpAsync(db, store, image, w, http);
 
         http.Response.Headers.CacheControl = ImmutableCache;
+        return TypedResults.File(await store.OpenReadAsync(image.StoredPath, http.RequestAborted), image.ContentType);
+    }
+
+    /// <summary>Serves the rendition that <see cref="ServeWebpAsync"/> picks, whatever the browser accepts.</summary>
+    public static async Task<IResult> GetWebpAsync(string id, int? w, HttpContext http)
+    {
+        var db = http.RequestServices.GetRequiredService<TContext>();
+        var store = Store(http);
+        var image = await FindAsync(db, store, id, http);
+        if (image is null)
+            return TypedResults.NotFound();
+
+        http.Response.Headers.XContentTypeOptions = "nosniff";
+        return await ServeWebpAsync(db, store, image, w, http);
+    }
+
+    private static async Task<ContentImage?> FindAsync(TContext db, IAppKitFileStore store, string id, HttpContext http)
+    {
+        var image = await db.Set<ContentImage>().AsNoTracking().Include(i => i.Variants).FirstOrDefaultAsync(i => i.Id == id, http.RequestAborted);
+        return image is not null && await store.ExistsAsync(image.StoredPath, http.RequestAborted) ? image : null;
+    }
+
+    /// <summary>
+    /// Serves the smallest rendition at least <paramref name="w"/> pixels wide, or the largest. Renditions
+    /// that are missing are written first. Without a rendition the original is served with a short cache.
+    /// </summary>
+    private static async Task<IResult> ServeWebpAsync(TContext db, IAppKitFileStore store, ContentImage image, int? w, HttpContext http)
+    {
+        var variants = image.Variants.Count > 0
+            ? image.Variants.ToList()
+            : await ContentImageService<TContext>.EnsureVariantsAsync(db,
+                http.RequestServices.GetRequiredService<ImageProcessor>(),
+                http.RequestServices.GetRequiredService<VariantBackfill>(),
+                store, image.Id, image.StoredPath, http.RequestAborted);
+
+        var chosen = PickVariant(variants, w);
+        if (chosen is not null && await store.ExistsAsync(chosen.StoredPath, http.RequestAborted))
+        {
+            http.Response.Headers.CacheControl = ImmutableCache;
+            return TypedResults.File(await store.OpenReadAsync(chosen.StoredPath, http.RequestAborted), "image/webp");
+        }
+
+        http.Response.Headers.CacheControl = ShortCache;
         return TypedResults.File(await store.OpenReadAsync(image.StoredPath, http.RequestAborted), image.ContentType);
     }
 

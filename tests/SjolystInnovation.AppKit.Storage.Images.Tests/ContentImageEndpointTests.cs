@@ -238,6 +238,69 @@ public class ContentImageEndpointTests
     }
 
     [Fact]
+    public async Task The_webp_route_serves_a_rendition_without_an_accept_header_and_writes_missing_ones()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await app.SeedAsync(TestImages.Jpeg(1000, 500), ".jpg", "image/jpeg", 1000, 500);
+
+        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp", roles: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+        Assert.Equal("nosniff", string.Join(",", response.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal(1000, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        Assert.Equal(4, await app.WithDbAsync(db => db.Set<ContentImageVariant>().CountAsync()));
+
+        // The id route and dimensions still resolve next to the webp route.
+        var original = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}", roles: null);
+        Assert.Equal("image/jpeg", original.Content.Headers.ContentType!.MediaType);
+        var dimensions = await JsonAsync(await app.SendAsync(HttpMethod.Get, $"{Base}/dimensions?ids={id}", roles: null));
+        Assert.Equal(1000, dimensions[0].GetProperty("width").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("", 1600)]
+    [InlineData("?w=700", 768)]
+    [InlineData("?w=5000", 1600)]
+    public async Task The_webp_route_picks_the_rendition_by_width(string query, int width)
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+
+        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp{query}", roles: null, accept: "image/png");
+
+        Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(width, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+    }
+
+    [Fact]
+    public async Task The_webp_route_serves_the_original_briefly_when_there_is_no_rendition()
+    {
+        await using var app = await TestApp.StartAsync();
+        var broken = TestImages.BrokenPng();
+        var id = await app.SeedAsync(broken, ".png", "image/png");
+
+        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp", roles: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("image/png", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("public, max-age=3600", response.Headers.CacheControl!.ToString());
+        Assert.Equal(broken, await response.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task The_webp_route_answers_not_found_for_an_unknown_image_or_a_missing_file()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await app.SeedAsync(TestImages.Png(10, 10), ".png", "image/png");
+        File.Delete(Path.Combine(app.Root, app.Files()[0]));
+
+        Assert.Equal(HttpStatusCode.NotFound, (await app.SendAsync(HttpMethod.Get, $"{Base}/missing.webp", roles: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp", roles: null)).StatusCode);
+    }
+
+    [Fact]
     public async Task Dimensions_answers_the_recorded_dimensions_without_decoding()
     {
         await using var app = await TestApp.StartAsync();
