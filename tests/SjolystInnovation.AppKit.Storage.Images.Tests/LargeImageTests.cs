@@ -295,6 +295,59 @@ public sealed class LargeImageTests
         Assert.Empty(app.Files());
     }
 
+    [Theory(Timeout = 120_000)]
+    [InlineData(1024, true)]
+    [InlineData(512, false)]
+    public async Task A_lossless_webp_with_a_prefix_code_group_for_each_tile_is_estimated_from_its_tables(int side, bool refused)
+    {
+        // 65536 groups at 1024 by 1024 take about 350 MiB of tables from a file of under 300 KB. 16384 at 512 take about 90 MiB.
+        var file = TestImages.ManyGroupsWebp(side, side);
+        await using var app = await TestApp.StartAsync();
+
+        HttpResponseMessage response;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            response = await app.SendAsync(HttpMethod.Post, Base, Form(file, "groups.webp"));
+            growth = memory.Growth;
+        }
+
+        if (refused)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("The image is too large to convert as a lossless WebP file. Save it as a standard JPEG, or make it smaller, and try again.",
+                (await JsonAsync(response)).GetProperty("title").GetString());
+            Assert.True(growth < 50 * MB, $"The working set grew {growth / MB} MB.");
+            return;
+        }
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        var plan = await app.Processor.PlanAsync(stored, CancellationToken.None);
+        Assert.True(plan.Cost > 80 * MB, $"The estimate is {plan.Cost / MB} MB.");
+        Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task A_png_of_noisy_colors_and_alpha_converts_within_its_estimate()
+    {
+        // The WebP encoder takes about 34 bytes a pixel for noise with varying alpha.
+        var png = TestImages.NoisyAlphaPng(1500, 1500);
+        await using var app = await TestApp.StartAsync(storage: LargeUploads);
+
+        HttpResponseMessage upload;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            upload = await app.SendAsync(HttpMethod.Post, Base, Form(png, "noise.png"));
+            growth = memory.Growth;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        var plan = await app.Processor.PlanAsync(stored, CancellationToken.None);
+        Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
+    }
+
     [Fact(Timeout = 180_000)]
     public async Task Two_crafted_images_uploaded_at_once_convert_one_after_the_other_within_the_total()
     {

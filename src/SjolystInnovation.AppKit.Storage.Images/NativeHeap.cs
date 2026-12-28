@@ -5,8 +5,8 @@ namespace SjolystInnovation.AppKit.Storage.Images;
 /// <summary>
 /// Hands the native memory that SkiaSharp's decoders and encoders freed back to the system. On Linux, glibc
 /// keeps freed memory in per-thread arenas, so a decode on one thread cannot use what a decode on another
-/// thread freed, and the process grows by each. Elsewhere, and with a C library without
-/// <c>malloc_trim</c>, it does nothing.
+/// thread freed, and the process grows by each. Elsewhere, and with a C library other than glibc,
+/// such as musl on Alpine, it does nothing.
 /// </summary>
 internal static partial class NativeHeap
 {

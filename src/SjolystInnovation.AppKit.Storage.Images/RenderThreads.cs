@@ -61,13 +61,20 @@ internal sealed class RenderThreads : IDisposable
             work();
     }
 
-    /// <summary>Lets the renders that run finish, for up to ten seconds, and stops the threads.</summary>
-    public void Dispose()
+    /// <summary>Lets the renders that run finish, for up to ten seconds in all, and stops the threads.</summary>
+    public void Dispose() => Dispose(TimeSpan.FromSeconds(10));
+
+    /// <summary>Lets the renders that run finish within <paramref name="limit"/> in all, and stops the threads.</summary>
+    public void Dispose(TimeSpan limit)
     {
         _work.CompleteAdding();
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
         var stopped = true;
         foreach (var thread in _threads)
-            stopped &= thread.Join(TimeSpan.FromSeconds(10));
+        {
+            var left = limit - deadline.Elapsed;
+            stopped &= thread.Join(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        }
         if (stopped)
             _work.Dispose();
     }

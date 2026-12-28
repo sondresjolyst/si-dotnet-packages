@@ -250,6 +250,246 @@ internal static class TestImages
         return gif.ToArray();
     }
 
+    /// <summary>
+    /// A lossless WebP whose entropy image gives each 4 by 4 tile its own prefix code group, up to the 65536
+    /// the format allows. Each group is five one-symbol codes of about 20 bits on disk, while libwebp fills a
+    /// 256-entry table for each code and keeps a group record of 568 bytes. With <paramref name="deep"/> set,
+    /// each group's green code has 48 symbols of 9 bits, which take 24 second-level tables of 2 entries.
+    /// </summary>
+    public static byte[] ManyGroupsWebp(int width, int height, bool deep = false)
+    {
+        var bits = new LsbWriter();
+        bits.Put(0x2F, 8);
+        bits.Put((uint)(width - 1), 14);
+        bits.Put((uint)(height - 1), 14);
+        bits.Put(0, 1);
+        bits.Put(0, 3);
+        // No transform, no color cache, then an entropy image at 4 by 4 tiles.
+        bits.Put(0, 1);
+        bits.Put(0, 1);
+        bits.Put(1, 1);
+        bits.Put(0, 3);
+        int tilesWide = (width + 3) / 4, tilesHigh = (height + 3) / 4;
+        // The entropy image: no color cache, 8-bit uniform codes for green and red, one-symbol codes for the rest.
+        bits.Put(0, 1);
+        UniformCode(bits, 280);
+        UniformCode(bits, 256);
+        for (var i = 0; i < 3; i++)
+            OneSymbol(bits);
+        var groups = Math.Min(65536, tilesWide * tilesHigh);
+        for (var i = 0; i < tilesWide * tilesHigh; i++)
+        {
+            var group = i % groups;
+            // Uniform codes of 8 bits are read most significant bit first.
+            bits.Put(Reverse8(group & 0xFF), 8);
+            bits.Put(Reverse8(group >> 8), 8);
+        }
+        for (var g = 0; g < groups; g++)
+        {
+            if (deep)
+                NineBitCode(bits);
+            else
+                OneSymbol(bits);
+            for (var c = 1; c < 5; c++)
+                OneSymbol(bits);
+        }
+        bits.Put(0, 32);
+        var data = bits.ToArray();
+        using var webp = new MemoryStream();
+        webp.Write("RIFF"u8);
+        var padded = data.Length + (data.Length & 1);
+        webp.Write(BitConverter.GetBytes(4 + 8 + padded));
+        webp.Write("WEBPVP8L"u8);
+        webp.Write(BitConverter.GetBytes(data.Length));
+        webp.Write(data);
+        if ((data.Length & 1) != 0)
+            webp.WriteByte(0);
+        return webp.ToArray();
+    }
+
+    /// <summary>
+    /// A lossless WebP of the largest size, 16383 by 16383, with a predictor transform and an entropy image
+    /// at 4 by 4 tiles. Both images are a few bytes, because every code has one symbol, but reading them
+    /// means stepping through about 33 million pixels.
+    /// </summary>
+    public static byte[] LargeTransformsWebp()
+    {
+        const int side = 16383;
+        var bits = new LsbWriter();
+        bits.Put(0x2F, 8);
+        bits.Put(side - 1, 14);
+        bits.Put(side - 1, 14);
+        bits.Put(0, 1);
+        bits.Put(0, 3);
+        // A predictor transform at 4 by 4 tiles, then no more transforms.
+        bits.Put(1, 1);
+        bits.Put(0, 2);
+        bits.Put(0, 3);
+        OneSymbolImage(bits);
+        bits.Put(0, 1);
+        // No color cache, then an entropy image at 4 by 4 tiles and its one group.
+        bits.Put(0, 1);
+        bits.Put(1, 1);
+        bits.Put(0, 3);
+        OneSymbolImage(bits);
+        for (var c = 0; c < 5; c++)
+            OneSymbol(bits);
+        bits.Put(0, 32);
+        return Riff("VP8L"u8, bits.ToArray());
+    }
+
+    // An image whose codes each have one symbol, so its pixels take no bits.
+    private static void OneSymbolImage(LsbWriter bits)
+    {
+        bits.Put(0, 1);
+        for (var c = 0; c < 5; c++)
+            OneSymbol(bits);
+    }
+
+    private static byte[] Riff(ReadOnlySpan<byte> fourCc, byte[] data)
+    {
+        using var webp = new MemoryStream();
+        webp.Write("RIFF"u8);
+        webp.Write(BitConverter.GetBytes(4 + 8 + data.Length + (data.Length & 1)));
+        webp.Write("WEBP"u8);
+        webp.Write(fourCc);
+        webp.Write(BitConverter.GetBytes(data.Length));
+        webp.Write(data);
+        if ((data.Length & 1) != 0)
+            webp.WriteByte(0);
+        return webp.ToArray();
+    }
+
+    /// <summary>A PNG of random colors with every pixel opaque.</summary>
+    public static byte[] NoisyOpaquePng(int width, int height)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        new Random(width * 7 + height).NextBytes(bitmap.GetPixelSpan());
+        return Encode(bitmap, SKEncodedImageFormat.Png);
+    }
+
+    // A simple code with one symbol, 0, in a one-bit field.
+    private static void OneSymbol(LsbWriter bits)
+    {
+        bits.Put(1, 1);
+        bits.Put(0, 1);
+        bits.Put(0, 1);
+        bits.Put(0, 1);
+    }
+
+    // A green code of 232 symbols of 8 bits and 48 of 9, through a code-length code of one bit for 8 and 9.
+    private static void NineBitCode(LsbWriter bits)
+    {
+        bits.Put(0, 1);
+        bits.Put(13 - 4, 4);
+        foreach (var symbol in new[] { 17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9 })
+            bits.Put(symbol is 8 or 9 ? 1u : 0u, 3);
+        bits.Put(0, 1);
+        for (var s = 0; s < 280; s++)
+            bits.Put(s < 232 ? 0u : 1u, 1);
+    }
+
+    /// <summary>An animated WebP of one frame, the VP8L stream of <paramref name="lossless"/>.</summary>
+    public static byte[] AnimatedWebp(byte[] lossless, int width, int height)
+    {
+        var vp8l = lossless[12..];
+        using var frame = new MemoryStream();
+        void Int24(Stream s, int value)
+        {
+            s.WriteByte((byte)value);
+            s.WriteByte((byte)(value >> 8));
+            s.WriteByte((byte)(value >> 16));
+        }
+        Int24(frame, 0);
+        Int24(frame, 0);
+        Int24(frame, width - 1);
+        Int24(frame, height - 1);
+        Int24(frame, 100);
+        frame.WriteByte(0);
+        frame.Write(vp8l);
+        var anmf = frame.ToArray();
+        using var webp = new MemoryStream();
+        webp.Write("RIFF"u8);
+        webp.Write(BitConverter.GetBytes(0));
+        webp.Write("WEBPVP8X"u8);
+        webp.Write(BitConverter.GetBytes(10));
+        webp.Write([0x02, 0, 0, 0]);
+        Int24(webp, width - 1);
+        Int24(webp, height - 1);
+        webp.Write("ANIM"u8);
+        webp.Write(BitConverter.GetBytes(6));
+        webp.Write([0, 0, 0, 0, 0, 0]);
+        webp.Write("ANMF"u8);
+        webp.Write(BitConverter.GetBytes(anmf.Length));
+        webp.Write(anmf);
+        if ((anmf.Length & 1) != 0)
+            webp.WriteByte(0);
+        var file = webp.ToArray();
+        BitConverter.GetBytes(file.Length - 8).CopyTo(file, 4);
+        return file;
+    }
+
+    // A normal code of 8 bits for each of the first 256 symbols, through a code-length code of lengths 0 and 8.
+    private static void UniformCode(LsbWriter bits, int alphabet)
+    {
+        bits.Put(0, 1);
+        bits.Put(12 - 4, 4);
+        foreach (var symbol in new[] { 17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8 })
+            bits.Put(symbol is 0 or 8 ? 1u : 0u, 3);
+        bits.Put(0, 1);
+        for (var s = 0; s < alphabet; s++)
+            bits.Put(s < 256 ? 1u : 0u, 1);
+    }
+
+    private static uint Reverse8(int value)
+    {
+        uint reversed = 0;
+        for (var i = 0; i < 8; i++)
+            reversed |= (uint)((value >> i) & 1) << (7 - i);
+        return reversed;
+    }
+
+    private sealed class LsbWriter
+    {
+        private readonly List<byte> _bytes = [];
+        private int _filled;
+
+        public void Put(uint value, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (_filled == 0)
+                    _bytes.Add(0);
+                _bytes[^1] |= (byte)(((value >> i) & 1) << _filled);
+                _filled = (_filled + 1) % 8;
+            }
+        }
+
+        public byte[] ToArray() => [.. _bytes];
+    }
+
+    /// <summary>A PNG of random colors and random alpha, which the WebP encoder takes the most memory for.</summary>
+    public static byte[] NoisyAlphaPng(int width, int height)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        new Random(width * 7 + height).NextBytes(bitmap.GetPixelSpan());
+        return Encode(bitmap, SKEncodedImageFormat.Png);
+    }
+
+    /// <summary>A WebP of random colors, lossless or lossy, which no transform shrinks.</summary>
+    public static byte[] NoiseWebp(int width, int height, bool lossless)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        var pixels = bitmap.GetPixelSpan();
+        new Random(width + height).NextBytes(pixels);
+        for (var i = 3; i < pixels.Length; i += 4)
+            pixels[i] = 255;
+        using var pixmap = bitmap.PeekPixels();
+        using var data = pixmap.Encode(new SKWebpEncoderOptions(lossless ? SKWebpEncoderCompression.Lossless : SKWebpEncoderCompression.Lossy, lossless ? 0 : 80))
+            ?? throw new InvalidOperationException("SkiaSharp did not encode the WebP.");
+        return data.ToArray();
+    }
+
     /// <summary>Encodes the marked image as WebP, lossless or lossy.</summary>
     public static byte[] Webp(int width, int height, bool lossless = false, bool transparent = false)
     {

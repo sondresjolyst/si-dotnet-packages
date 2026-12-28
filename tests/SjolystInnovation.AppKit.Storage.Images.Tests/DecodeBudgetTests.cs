@@ -148,6 +148,34 @@ public sealed class DecodeBudgetTests : IDisposable
         Assert.True(plan.Size.Width < 2000, $"The decode is {plan.Size}.");
     }
 
+    [Fact(Timeout = 60_000)]
+    public async Task A_transparent_png_is_estimated_for_the_encoder_memory_that_alpha_takes()
+    {
+        var (processor, transparent) = await StoreAsync(TestImages.NoisyAlphaPng(1000, 1000), "alpha.png");
+        var (_, opaque) = await StoreAsync(TestImages.NoisyOpaquePng(1000, 1000), "opaque.png");
+
+        var withAlpha = await processor.PlanAsync(transparent, CancellationToken.None);
+        var without = await processor.PlanAsync(opaque, CancellationToken.None);
+
+        // Measured with noise at quality 80: 34 bytes a pixel with varying alpha, 19 without.
+        Assert.True(withAlpha.Cost - without.Cost > 10 * 1000 * 1000, $"{withAlpha.Cost} against {without.Cost} bytes.");
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task A_tall_png_over_the_memory_limit_gets_narrower_renditions_instead_of_a_refusal()
+    {
+        var (processor, path) = await StoreAsync(TestImages.Png(1170, 7000), "long.png");
+
+        var plan = await processor.PlanAsync(path, CancellationToken.None);
+        var result = await processor.GenerateWebpVariantsAsync(path, CancellationToken.None);
+
+        Assert.True(plan.Decodes);
+        Assert.InRange(plan.MaxRenditionWidth, 640, 1169);
+        Assert.True(plan.Cost <= new AppKitContentImagesOptions().MaxDecodeBytes, $"The estimate is {plan.Cost} bytes.");
+        Assert.Equal(plan.MaxRenditionWidth, result.Variants[^1].Width);
+        Assert.Equal(plan.MaxRenditionWidth, result.Widths[^1]);
+    }
+
     [Theory(Timeout = 60_000)]
     [InlineData("png", "The image is too large to convert as a PNG file. Save it as a standard JPEG, or make it smaller, and try again.")]
     [InlineData("progressive", "The image is too large to convert as a progressive JPEG file. Save it as a standard JPEG, or make it smaller, and try again.")]
@@ -188,6 +216,7 @@ public sealed class DecodeBudgetTests : IDisposable
     [Theory]
     [InlineData(16384, 1, 1, "MaxSourceDimension must be at most 16383, the WebP limit.")]
     [InlineData(8000, 2, 1, "MaxDecodeBytes must be at most MaxTotalDecodeBytes.")]
+    [InlineData(8000, 40 << 20, 1L << 30, "MaxDecodeBytes must be at least 48 MiB.")]
     public void Options_the_converter_cannot_keep_stop_the_app_from_starting(int maxSourceDimension, long maxDecodeBytes, long maxTotalDecodeBytes, string expected)
     {
         var services = new ServiceCollection().AddLogging();

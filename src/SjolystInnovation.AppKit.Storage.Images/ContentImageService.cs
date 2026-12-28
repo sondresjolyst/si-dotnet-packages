@@ -53,9 +53,9 @@ public sealed class AppKitContentImagesOptions
     /// <summary>
     /// The most memory in bytes that one image may take to decode and convert, as estimated from its header
     /// before any pixels are decoded. The estimate counts the decoder's own memory, the bitmap, and the WebP
-    /// encoder for the largest rendition. A JPEG or opaque lossy WebP image over it is decoded at a reduced
-    /// size, with narrower renditions. Any other image over it is refused. At most
-    /// <see cref="MaxTotalDecodeBytes"/>. Defaults to 224 MiB.
+    /// encoder for the largest rendition. A JPEG or WebP image over it is decoded at a reduced size. An image
+    /// still over it gets narrower renditions, and it is refused only when its decoder and bitmap alone take
+    /// more. From 48 MiB to <see cref="MaxTotalDecodeBytes"/>. Defaults to 224 MiB.
     /// </summary>
     public long MaxDecodeBytes { get; set; } = 224 * 1024 * 1024;
 
@@ -164,7 +164,7 @@ public static class AppKitContentImages
     /// Registers <see cref="IContentImageService"/> on <typeparamref name="TContext"/> and the image store. The
     /// app fails to start with a blank path, a size limit below 1 byte, a quality outside 1 to 100, a limit that
     /// is not positive, a <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> over 16383, or a
-    /// <see cref="AppKitContentImagesOptions.MaxDecodeBytes"/> over
+    /// <see cref="AppKitContentImagesOptions.MaxDecodeBytes"/> below 48 MiB or over
     /// <see cref="AppKitContentImagesOptions.MaxTotalDecodeBytes"/>.
     /// </summary>
     /// <typeparam name="TContext">Your app's <c>DbContext</c>, which calls <see cref="ContentImagesModelBuilderExtensions.AddAppKitContentImages"/>.</typeparam>
@@ -186,6 +186,7 @@ public static class AppKitContentImages
             .Validate(o => o.MaxConcurrentDecodes > 0 && o.MaxDecodeBytes > 0 && o.MaxTotalDecodeBytes > 0,
                 "MaxConcurrentDecodes, MaxDecodeBytes, and MaxTotalDecodeBytes must be positive.")
             .Validate(o => o.MaxDecodeBytes <= o.MaxTotalDecodeBytes, "MaxDecodeBytes must be at most MaxTotalDecodeBytes.")
+            .Validate(o => o.MaxDecodeBytes >= ImageProcessor.MinimumDecodeBytes, "MaxDecodeBytes must be at least 48 MiB.")
             .ValidateOnStart();
         services.AddAppKitFileStore(StoreName, _ => { });
         services.AddOptions<AppKitFileStoreOptions>(StoreName)

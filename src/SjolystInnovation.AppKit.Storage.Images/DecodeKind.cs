@@ -18,9 +18,10 @@ internal readonly record struct DecodeInfo(string? Buffered, long WorkingBytes);
 /// the whole image in memory first, and how much memory the decoder takes. Only a baseline JPEG with every
 /// component in its one scan, and an opaque lossy WebP, decode in rows. A progressive or multi-scan JPEG
 /// keeps every coefficient, an interlaced PNG keeps every row, and a lossless, transparent, or animated WebP
-/// keeps a full-size plane. The check fails closed: a file counts as decoding in rows only when its
-/// structure is strict and leaves no doubt, and a file it cannot read gets the most memory any decoder
-/// takes. Decoders skip stray bytes that this check refuses, so a file cannot show the check one structure
+/// keeps a full-size plane, beside the prefix code tables that <see cref="WebpLossless"/> reads from its
+/// header. The check fails closed: a file counts as decoding in rows only when its structure is strict and
+/// leaves no doubt, a file it cannot read gets the most memory any decoder takes, and a lossless stream it
+/// cannot read gets no estimate, so it is refused. Decoders skip stray bytes that this check refuses, so a file cannot show the check one structure
 /// and the decoder another. The WebP check seeks, so it needs a seekable stream and names any other stream
 /// a nonstandard WebP.
 /// </summary>
@@ -35,8 +36,8 @@ internal static class DecodeKind
     private const long MostBytesPerPixel = 8;
     // A libjpeg coefficient is two bytes, for each sample of each component.
     private const long BytesPerCoefficient = 2;
-    // libwebp decodes a lossless image, or a lossless alpha plane, into four bytes a pixel.
-    private const long LosslessBytesPerPixel = 4;
+    /// <summary>The estimate for a lossless WebP stream that cannot be read, more than any limit allows.</summary>
+    internal const long Unbounded = 1L << 50;
 
     /// <summary>Reads how an image decodes and how much memory its decoder takes.</summary>
     /// <param name="input">The image file, read from its start.</param>
@@ -49,7 +50,7 @@ internal static class DecodeKind
         return format switch
         {
             SKEncodedImageFormat.Jpeg => Jpeg(new BufferedStream(input, 64 * 1024), pixels),
-            SKEncodedImageFormat.Webp => Webp(input, pixels, fileBytes),
+            SKEncodedImageFormat.Webp => Webp(input, size, fileBytes),
             SKEncodedImageFormat.Png => new("PNG", Png(input, pixels)),
             // Measured: a GIF decode goes through a full-size frame of four bytes a pixel.
             SKEncodedImageFormat.Gif => new("GIF", 4 * pixels),
@@ -203,24 +204,107 @@ internal static class DecodeKind
         }
     }
 
-    // The decoder holds the whole file in memory, plus a full-size plane for any but an opaque lossy image.
-    private static DecodeInfo Webp(Stream input, long pixels, long fileBytes)
+    // The decoder holds the whole file in memory. An opaque lossy image decodes in rows. A lossless image
+    // decodes through a buffer of four bytes a pixel and keeps the prefix code tables its header lists.
+    // A transparent one adds an alpha plane of one byte a pixel, which a lossless alpha stream decodes like
+    // a lossless image. An animated one keeps a canvas and a frame, plus the largest frame's lossless streams.
+    private static DecodeInfo Webp(Stream input, SKSizeI size, long fileBytes)
     {
-        var kind = WebpKind(input);
-        var bytesPerPixel = kind switch
+        var pixels = (long)size.Width * size.Height;
+        var chunks = new List<WebpChunk>();
+        var kind = WebpKind(input, chunks);
+        if (kind is null)
+            return new(null, fileBytes);
+        if (kind == NonstandardWebp)
+            return new(kind, fileBytes + MostBytesPerPixel * pixels);
+        var work = WebpLossless.WorkLimit;
+        long lossless = 0;
+        if (kind == "animated WebP")
         {
-            null => 0,
-            "lossless WebP" => LosslessBytesPerPixel,
-            // An alpha plane of one byte a pixel, which a lossless alpha plane decodes through four.
-            "transparent WebP" => 1 + LosslessBytesPerPixel,
-            _ => MostBytesPerPixel,
-        };
-        return new(kind, fileBytes + bytesPerPixel * pixels);
+            foreach (var frame in chunks.Where(c => c.FourCc == "ANMF"))
+            {
+                if (FrameBytes(input, frame, ref work) is not { } bytes)
+                    return new(kind, Unbounded);
+                lossless = Math.Max(lossless, bytes);
+            }
+            return new(kind, fileBytes + MostBytesPerPixel * pixels + lossless);
+        }
+        foreach (var chunk in chunks)
+        {
+            long? bytes = chunk.FourCc switch
+            {
+                "VP8L" => WebpLossless.MainImageBytes(ReadChunk(input, chunk), ref work),
+                "ALPH" => AlphaBytes(ReadChunk(input, chunk), size.Width, size.Height, ref work),
+                _ => 0,
+            };
+            if (bytes is null)
+                return new(kind, Unbounded);
+            lossless += bytes.Value;
+        }
+        return new(kind, fileBytes + (kind == "transparent WebP" ? pixels : 0) + lossless);
     }
 
+    // An ALPH payload: a header byte whose low two bits name the compression, 1 for lossless.
+    private static long? AlphaBytes(byte[] payload, int width, int height, ref long work)
+    {
+        if (payload.Length == 0)
+            return null;
+        return (payload[0] & 3) switch
+        {
+            0 => 0,
+            1 => WebpLossless.AlphaBytes(payload.AsSpan(1), width, height, ref work),
+            _ => null,
+        };
+    }
+
+    // An ANMF payload: the frame's position and size, then its ALPH, VP8, or VP8L chunks.
+    private static long? FrameBytes(Stream input, WebpChunk frame, ref long work)
+    {
+        var payload = ReadChunk(input, frame);
+        if (payload.Length < 16)
+            return null;
+        var width = (int)(ReadUInt24(payload, 6) + 1);
+        var height = (int)(ReadUInt24(payload, 9) + 1);
+        long total = 0;
+        for (var at = 16; at < payload.Length;)
+        {
+            if (payload.Length - at < 8)
+                return null;
+            var fourCc = System.Text.Encoding.ASCII.GetString(payload, at, 4);
+            var size = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(at + 4));
+            if (size > payload.Length - at - 8)
+                return null;
+            var data = payload.AsSpan(at + 8, (int)size);
+            long? bytes = fourCc switch
+            {
+                "VP8L" => WebpLossless.MainImageBytes(data, ref work),
+                "ALPH" => AlphaBytes(data.ToArray(), width, height, ref work),
+                _ => 0,
+            };
+            if (bytes is null)
+                return null;
+            total += bytes.Value;
+            at += 8 + (int)size + (int)(size & 1);
+        }
+        return total;
+    }
+
+    private static uint ReadUInt24(byte[] data, int at) => (uint)(data[at] | (data[at + 1] << 8) | (data[at + 2] << 16));
+
+    private static byte[] ReadChunk(Stream input, WebpChunk chunk)
+    {
+        var payload = new byte[chunk.Size];
+        input.Seek(chunk.Position, SeekOrigin.Begin);
+        input.ReadExactly(payload);
+        return payload;
+    }
+
+    // A chunk the WebP check found: its name, where its payload starts, and its size.
+    private readonly record struct WebpChunk(string FourCc, long Position, int Size);
+
     // Streams only for a RIFF whose size matches the file, holding either one VP8 chunk, or a VP8X chunk
-    // without the alpha or animation flags, metadata chunks, and one VP8 chunk.
-    private static string? WebpKind(Stream input)
+    // without the alpha or animation flags, metadata chunks, and one VP8 chunk. Lists the image chunks.
+    private static string? WebpKind(Stream input, List<WebpChunk> chunks)
     {
         Span<byte> header = stackalloc byte[12];
         if (!input.CanSeek || input.ReadAtLeast(header, 12, throwOnEndOfStream: false) < 12
@@ -242,6 +326,8 @@ internal static class DecodeKind
             var next = input.Position + size + (size & 1);
             if (next > end)
                 return NonstandardWebp;
+            if (fourCc.SequenceEqual("VP8L"u8) || fourCc.SequenceEqual("ALPH"u8) || fourCc.SequenceEqual("ANMF"u8))
+                chunks.Add(new(System.Text.Encoding.ASCII.GetString(fourCc), input.Position, (int)size));
             if (fourCc.SequenceEqual("VP8X"u8))
             {
                 if (!first || size != 10)

@@ -204,11 +204,67 @@ public class DecodeKindTests
     public void A_webp_decoder_holds_the_file_and_a_plane_for_any_but_an_opaque_lossy_image()
     {
         var lossy = TestImages.Webp(800, 600);
-        var lossless = TestImages.Webp(800, 600, lossless: true);
+        var lossless = TestImages.NoiseWebp(800, 600, lossless: true);
         var transparent = TestImages.Webp(800, 600, transparent: true);
 
         Assert.Equal(lossy.Length, Read(lossy, SKEncodedImageFormat.Webp).WorkingBytes);
-        Assert.Equal(lossless.Length + 4 * Pixels, Read(lossless, SKEncodedImageFormat.Webp).WorkingBytes);
-        Assert.Equal(transparent.Length + 5 * Pixels, Read(transparent, SKEncodedImageFormat.Webp).WorkingBytes);
+        // A lossless image decodes through four bytes a pixel, beside its tables.
+        Assert.InRange(Read(lossless, SKEncodedImageFormat.Webp).WorkingBytes, lossless.Length + 4 * Pixels, lossless.Length + 4 * Pixels + (2 << 20));
+        // A transparent one keeps an alpha plane, and decodes its lossless alpha stream like a lossless image.
+        Assert.True(Read(transparent, SKEncodedImageFormat.Webp).WorkingBytes > transparent.Length + Pixels);
+    }
+
+    [Fact]
+    public void A_lossless_webp_counts_the_tables_of_each_prefix_code_group()
+    {
+        // 256 by 256 is 4096 tiles of their own group, each five 256-entry tables of four bytes and a 568-byte record.
+        var groups = TestImages.ManyGroupsWebp(256, 256);
+
+        var working = DecodeKind.Read(new MemoryStream(groups), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), groups.Length).WorkingBytes;
+
+        Assert.InRange(working - 4096L * (5 * 256 * 4 + 568), 0, 400 << 10);
+    }
+
+    [Fact]
+    public void A_lossless_webp_counts_second_level_tables_for_codes_longer_than_8_bits()
+    {
+        // A green code of 9-bit symbols takes 256 root entries and 48 more in second-level tables.
+        var groups = TestImages.ManyGroupsWebp(256, 256, deep: true);
+
+        var working = DecodeKind.Read(new MemoryStream(groups), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), groups.Length).WorkingBytes;
+
+        // The rest is the file, which is larger here, the pixel buffer, and the entropy image.
+        Assert.InRange(working - 4096L * ((304 + 4 * 256) * 4 + 568), 0, 600 << 10);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task A_lossless_webp_that_takes_too_much_work_to_read_gets_no_estimate()
+    {
+        var webp = TestImages.LargeTransformsWebp();
+
+        var working = await Task.Run(() => DecodeKind.Read(new MemoryStream(webp), SKEncodedImageFormat.Webp, new SKSizeI(16383, 16383), webp.Length).WorkingBytes);
+
+        Assert.Equal(DecodeKind.Unbounded, working);
+    }
+
+    [Fact]
+    public void An_animated_webp_counts_the_tables_of_its_lossless_frames()
+    {
+        var animated = TestImages.AnimatedWebp(TestImages.ManyGroupsWebp(256, 256), 256, 256);
+
+        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), animated.Length).WorkingBytes;
+
+        Assert.True(working > 4096L * (5 * 256 * 4 + 568), $"The estimate is {working} bytes.");
+    }
+
+    [Fact]
+    public void A_lossless_webp_whose_header_cannot_be_read_gets_no_estimate()
+    {
+        var lossless = TestImages.NoiseWebp(800, 600, lossless: true);
+        // The VP8L chunk keeps its size, but its header stops after a few bytes.
+        var cut = lossless.ToArray();
+        Array.Clear(cut, 25, cut.Length - 25);
+
+        Assert.Equal(DecodeKind.Unbounded, Read(cut, SKEncodedImageFormat.Webp).WorkingBytes);
     }
 }

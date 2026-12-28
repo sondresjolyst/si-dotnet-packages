@@ -511,6 +511,30 @@ public class ContentImageEndpointTests
     }
 
     [Fact(Timeout = 60_000)]
+    public async Task A_lost_rendition_wider_than_the_memory_limit_now_allows_is_dropped_and_nothing_is_remembered_as_failed()
+    {
+        // An image stored with a rendition at its full 1170 px, which the memory limit now caps narrower.
+        await using var app = await TestApp.StartAsync();
+        var id = await app.SeedAsync(TestImages.Png(1170, 7000), ".png", "image/png", 1170, 7000);
+        var kept = $"{Guid.NewGuid():N}.webp";
+        await File.WriteAllBytesAsync(Path.Combine(app.Root, kept), TestImages.Webp(384, 2297));
+        await app.WithDbAsync(async db =>
+        {
+            db.AddRange(
+                new ContentImageVariant { ContentImageId = id, Width = 384, StoredPath = kept, SizeBytes = 1 },
+                new ContentImageVariant { ContentImageId = id, Width = 1170, StoredPath = "gone.webp", SizeBytes = 1 });
+            return await db.SaveChangesAsync();
+        });
+
+        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=1170", roles: null).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
+        Assert.False(app.Backfill.HasFailed(id));
+        Assert.False(app.Backfill.HealFailedRecently(id));
+        Assert.Equal([384], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == id).Select(v => v.Width).ToListAsync()));
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task A_first_request_waits_until_its_decode_fits_in_the_memory_total()
     {
         await using var app = await TestApp.StartAsync();

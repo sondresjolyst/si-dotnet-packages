@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
@@ -36,10 +37,12 @@ internal sealed record ProbeResult((int Width, int Height)? Dimensions, bool Und
 /// <param name="Cost">The estimated memory in bytes that the decode and the renditions take.</param>
 /// <param name="Refusal">Why the original is not decoded, worded for the person who uploads it.</param>
 /// <param name="Decodes">True when the original is decoded.</param>
-internal sealed record DecodePlan(string StoredPath, SKSizeI FullSize, SKSizeI Size, SKEncodedOrigin Origin, long Cost, string? Refusal, bool Decodes)
+/// <param name="MaxRenditionWidth">The widest rendition that fits in the memory limit, below what the options make.</param>
+internal sealed record DecodePlan(string StoredPath, SKSizeI FullSize, SKSizeI Size, SKEncodedOrigin Origin, long Cost, string? Refusal, bool Decodes,
+    int MaxRenditionWidth = int.MaxValue)
 {
-    public static DecodePlan Ready(string storedPath, SKSizeI fullSize, SKSizeI size, SKEncodedOrigin origin, long cost) =>
-        new(storedPath, fullSize, size, origin, cost, null, Decodes: true);
+    public static DecodePlan Ready(string storedPath, SKSizeI fullSize, SKSizeI size, SKEncodedOrigin origin, long cost, int maxRenditionWidth) =>
+        new(storedPath, fullSize, size, origin, cost, null, Decodes: true, maxRenditionWidth);
 
     public static DecodePlan Refused(string storedPath, string refusal) =>
         new(storedPath, default, default, default, 0, refusal, Decodes: false);
@@ -64,6 +67,9 @@ internal sealed partial class ImageProcessor(
     // Measured on top of every decode on Linux and Windows: codec state, small buffers, and what the native
     // allocator keeps between decodes.
     private const long DecodeOverhead = 32 * MB;
+
+    /// <summary>The smallest MaxDecodeBytes the options take: the fixed overhead and room for a small image.</summary>
+    internal const long MinimumDecodeBytes = DecodeOverhead + 16 * MB;
     // Measured row buffers of the decoders, per column of the image as stored.
     private const long RowBytesPerColumn = 256;
     private const int BytesPerPixel = 4;
@@ -86,11 +92,24 @@ internal sealed partial class ImageProcessor(
     /// <summary>The number of times <see cref="ProbeAsync"/> opened a file.</summary>
     internal int ProbeAttempts => Volatile.Read(ref _probeAttempts);
 
+    /// <summary>
+    /// Lets the renders and plans that run finish, for up to ten seconds in all, then frees the threads. A plan
+    /// that starts after this fails.
+    /// </summary>
     public void Dispose()
     {
-        _threads.Dispose();
-        _plans.Dispose();
+        var deadline = Stopwatch.StartNew();
+        var limit = TimeSpan.FromSeconds(10);
+        _threads.Dispose(limit);
+        // Taking every permit waits for the plans that hold one.
+        var drained = true;
+        for (var i = 0; i < 2 * _options.MaxConcurrentDecodes && drained; i++)
+            drained = _plans.Wait(Max(limit - deadline.Elapsed, TimeSpan.Zero));
+        if (drained)
+            _plans.Dispose();
     }
+
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
     /// <summary>
     /// Reads a stored image's dimensions as displayed, and tells an undecodable file from a passing error. A
@@ -202,8 +221,9 @@ internal sealed partial class ImageProcessor(
 
             var origin = codec.EncodedOrigin;
             var quarterTurn = IsQuarterTurn(origin);
+            var opaque = info.AlphaType == SKAlphaType.Opaque;
             int DisplayWidth(SKSizeI size) => quarterTurn ? size.Height : size.Width;
-            long Cost(SKSizeI size) => EstimateBytes(size, info.Width, origin, kind);
+            long Cost(SKSizeI size, int cap = int.MaxValue) => EstimateBytes(size, info.Width, origin, kind, opaque, cap);
             bool Fits(SKSizeI size) => FitsBitmap(size) && Cost(size) <= _options.MaxDecodeBytes;
 
             // The renditions are as wide as the image is displayed, so a quarter turn measures the stored height.
@@ -217,18 +237,33 @@ internal sealed partial class ImageProcessor(
             if (DisplayWidth(preferred) < targetWidth)
                 preferred = info.Size;
             SKSizeI? chosen = Fits(preferred) ? preferred : Smaller(codec, preferred).Cast<SKSizeI?>().FirstOrDefault(s => Fits(s!.Value));
-            if (chosen is not { } size)
+            if (chosen is { } size)
+                return DecodePlan.Ready(storedPath, info.Size, size, origin, Cost(size), int.MaxValue);
+
+            // No size fits with every rendition, so the widest renditions go. The size that keeps the widest
+            // rendition wins, the larger size on a tie.
+            var candidates = Smaller(codec, preferred).Prepend(preferred).Where(FitsBitmap).ToList();
+            SKSizeI best = default;
+            var bestCap = 0;
+            foreach (var candidate in candidates)
             {
-                var smallest = Smaller(codec, preferred).Append(preferred).Aggregate((a, b) => (long)a.Width * a.Height <= (long)b.Width * b.Height ? a : b);
-                LogTooLarge(storedPath, info.Width, info.Height);
-                if (!FitsBitmap(smallest))
-                    return DecodePlan.Refused(storedPath, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
-                LogOverBudget(storedPath, Cost(smallest), _options.MaxDecodeBytes);
-                return DecodePlan.Refused(storedPath, kind.Buffered is null
-                    ? $"The image is too large to convert. {MakeSmaller}"
-                    : $"The image is too large to convert as a {kind.Buffered} file. {SaveAsJpeg}");
+                var cap = WidestRendition(DisplayWidth(candidate), c => Cost(candidate, c));
+                if (cap > bestCap)
+                    (best, bestCap) = (candidate, cap);
             }
-            return DecodePlan.Ready(storedPath, info.Size, size, origin, Cost(size));
+            if (bestCap > 0)
+            {
+                LogNarrowed(storedPath, info.Width, info.Height, bestCap);
+                return DecodePlan.Ready(storedPath, info.Size, best, origin, Cost(best, bestCap), bestCap);
+            }
+
+            LogTooLarge(storedPath, info.Width, info.Height);
+            if (candidates.Count == 0)
+                return DecodePlan.Refused(storedPath, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
+            LogOverBudget(storedPath, Cost(candidates[^1], 1), _options.MaxDecodeBytes);
+            return DecodePlan.Refused(storedPath, kind.Buffered is null
+                ? $"The image is too large to convert. {MakeSmaller}"
+                : $"The image is too large to convert as a {kind.Buffered} file. {SaveAsJpeg}");
         }
 #pragma warning disable CA1031 // The plan reports the failure. An upload is then refused, and a backfill tries again later.
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -254,21 +289,41 @@ internal sealed partial class ImageProcessor(
         return sizes.Where(s => s.Width < preferred.Width && s.Height <= preferred.Height).Distinct();
     }
 
+    // The widest rendition, at most the displayed width and MaxWidth, whose estimate fits in MaxDecodeBytes,
+    // or 0 when even a rendition one pixel wide does not. A rendition at the displayed width encodes the
+    // bitmap itself, so it can fit where a narrower one does not, and it is tried first.
+    private int WidestRendition(int displayWidth, Func<int, long> cost)
+    {
+        var full = Math.Min(displayWidth, _options.MaxWidth);
+        if (cost(full) <= _options.MaxDecodeBytes)
+            return full;
+        int low = 0, high = full - 1;
+        while (low < high)
+        {
+            var middle = low + (high - low + 1) / 2;
+            if (cost(middle) <= _options.MaxDecodeBytes)
+                low = middle;
+            else
+                high = middle - 1;
+        }
+        return low;
+    }
+
     /// <summary>
     /// Estimates the memory in bytes that decoding an image at <paramref name="size"/> and writing its
     /// renditions takes at most: the bitmap, plus whichever is larger of the decoder's own memory and the
     /// largest rendition being encoded with the encoded renditions kept so far, plus the bits that track an
     /// orientation in place, row buffers, and a fixed overhead. The decoder is gone before the first rendition
-    /// is encoded.
+    /// is encoded. The renditions stop at <paramref name="maxRenditionWidth"/>.
     /// </summary>
-    internal long EstimateBytes(SKSizeI size, int storedWidth, SKEncodedOrigin origin, DecodeInfo kind)
+    internal long EstimateBytes(SKSizeI size, int storedWidth, SKEncodedOrigin origin, DecodeInfo kind, bool opaque, int maxRenditionWidth = int.MaxValue)
     {
         var pixels = (long)size.Width * size.Height;
         var quarterTurn = IsQuarterTurn(origin);
         var (displayWidth, displayHeight) = quarterTurn ? (size.Height, size.Width) : (size.Width, size.Height);
-        var (encoderBytes, outputBytes) = EncoderBytesPerPixel(_options.Quality);
+        var (encoderBytes, outputBytes) = EncoderBytesPerPixel(_options.Quality, opaque);
         long encoding = 0, outputs = 0;
-        foreach (var width in Widths(displayWidth))
+        foreach (var width in Widths(displayWidth, maxRenditionWidth))
         {
             long rendition = (long)width * RenditionHeight(displayHeight, displayWidth, width);
             // The widest rendition at the displayed width encodes the bitmap itself. Each other one is a resized copy.
@@ -282,14 +337,16 @@ internal sealed partial class ImageProcessor(
         return DecodeOverhead + RowBytesPerColumn * storedWidth + BytesPerPixel * pixels + Math.Max(kind.WorkingBytes, encoding + orientation);
     }
 
-    // The WebP encoder's memory a pixel, and the encoded file's, both measured with noise, which takes the
-    // most. They grow with the quality.
-    private static (long Encoder, long Output) EncoderBytesPerPixel(int quality) => quality switch
+    // The WebP encoder's memory a pixel, and the encoded file's, both measured on Linux with noise, which
+    // takes the most. Opaque noise grows with the quality. Noise with varying alpha takes the most below 96.
+    private static (long Encoder, long Output) EncoderBytesPerPixel(int quality, bool opaque) => (opaque, quality) switch
     {
-        <= 50 => (14, 1),
-        <= 80 => (18, 1),
-        <= 90 => (21, 1),
-        _ => (25, 3),
+        (true, <= 50) => (15, 1),
+        (true, <= 80) => (19, 1),
+        (true, <= 90) => (22, 1),
+        (true, _) => (25, 3),
+        (false, <= 95) => (34, 2),
+        (false, _) => (26, 4),
     };
 
     private static int RenditionHeight(int displayHeight, int displayWidth, int width) =>
@@ -391,7 +448,7 @@ internal sealed partial class ImageProcessor(
         using var original = oriented;
         // An immutable bitmap shares its pixels with the images drawn and encoded from it instead of copying them.
         original.SetImmutable();
-        var widths = Widths(original.Width);
+        var widths = Widths(original.Width, plan.MaxRenditionWidth);
         var encoded = new List<(int Width, SKData Data)>();
         try
         {
@@ -459,10 +516,11 @@ internal sealed partial class ImageProcessor(
         _ => format.ToString().ToUpperInvariant(),
     };
 
-    // Each configured width below the displayed width, and the displayed width up to MaxWidth.
-    private List<int> Widths(int displayWidth)
+    // Each configured width below the displayed width, and the displayed width up to MaxWidth, stopping at
+    // the widest rendition that fits in the memory limit.
+    private List<int> Widths(int displayWidth, int maxRenditionWidth)
     {
-        var fullWidth = Math.Min(displayWidth, _options.MaxWidth);
+        var fullWidth = Math.Min(Math.Min(displayWidth, _options.MaxWidth), maxRenditionWidth);
         return _options.Widths
             .Where(w => w > 0 && w < fullWidth)
             .Append(fullWidth)
@@ -624,10 +682,13 @@ internal sealed partial class ImageProcessor(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} ({Width}x{Height}) is over the size limits, so it gets no WebP renditions")]
     private partial void LogTooLarge(string storedPath, int width, int height);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Image {StoredPath} ({Width}x{Height}) gets renditions up to {MaxWidth} px wide, the widest that fit in the memory limit")]
+    private partial void LogNarrowed(string storedPath, int width, int height, int maxWidth);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} needs an estimated {Bytes} bytes to convert, over the {Limit} byte limit")]
     private partial void LogOverBudget(string storedPath, long bytes, long limit);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Freed native image memory stays with the process, because malloc_trim is unavailable: {Reason}")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Native image memory is not trimmed, because the C library is not glibc: {Reason}")]
     private partial void LogTrimUnavailable(string reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed writing WebP renditions for {StoredPath}")]
