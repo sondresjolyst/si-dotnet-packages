@@ -69,9 +69,11 @@ public static class ContentImageEndpointExtensions
 internal static class ContentImageHandlers<TContext>
     where TContext : DbContext
 {
-    // A new upload gets a new id, so an answer never changes.
+    // A new upload gets a new id, so an answer only changes when a lost rendition is written again at the
+    // same width.
     internal const string ImmutableCache = "public, max-age=31536000, immutable";
-    // The original stands in until the renditions exist, so a browser asks again within the hour.
+    // The original, or another rendition, stands in until the right rendition exists, so a browser asks
+    // again within the hour.
     internal const string ShortCache = "public, max-age=3600";
     // A page shows a handful of images. The cap only bounds a hostile request.
     internal const int MaxDimensionIds = 100;

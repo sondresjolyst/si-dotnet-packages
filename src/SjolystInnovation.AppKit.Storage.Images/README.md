@@ -130,18 +130,23 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
 - If an image has no renditions yet, as for images from before renditions existed, the first WebP
   request writes them. Until then, and for an image that cannot be decoded, the original is cached for
   one hour, so the browser can pick up the renditions later.
-- If the chosen rendition's file is gone from the store, the request writes the missing renditions
-  again, and a rendition of a width no longer made is dropped. If that fails, the next best rendition is
-  served, cached for one hour, or the original when no rendition file is left.
+- If the chosen rendition's file is gone from the store, the request writes the missing widths again.
+  A rendition whose file is gone is dropped instead when its width is no longer made. If the rewrite
+  fails, the next best rendition is served, cached for one hour, or the original when no rendition file
+  is left. The rewrite is then not tried again for five minutes.
 - Any other browser gets the original, cached for a year as `immutable`.
 
 `GET {id}.webp` ignores `Accept` and answers every client as a browser that accepts WebP. Use it for a
 client that does not send `Accept: image/webp`, or where a URL needs a file extension.
 
+Once a request starts writing an image's renditions, the work goes on for up to two minutes even when
+the browser goes away, so the next request finds it saved.
+
 An image that cannot be decoded, or is over `MaxSourceDimension` or `MaxSourcePixels`, is remembered,
 so later requests do not decode or measure it again. The package remembers the last 1024 such images.
-A passing error, such as a failed write or a failed database save, is not remembered, and its
-renditions are deleted again, so the next request tries once more.
+A passing error, such as a failed write or a failed database save, deletes the new renditions again.
+After a first write the next request tries once more. After a rewrite of lost renditions the next try
+waits five minutes.
 
 ## Images
 

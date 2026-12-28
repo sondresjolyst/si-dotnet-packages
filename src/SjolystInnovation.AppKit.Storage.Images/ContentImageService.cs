@@ -395,75 +395,90 @@ internal sealed class ContentImageService<TContext>(
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>The longest that writing renditions may take once it has started.</summary>
+    internal static readonly TimeSpan WriteTimeout = TimeSpan.FromMinutes(2);
+
     /// <summary>
     /// Gets an image's renditions and writes them first when it has none, as for images uploaded before
-    /// renditions existed. With <paramref name="heal"/> set, a rendition whose file is gone is written again,
-    /// and a row for a width no longer made is removed. An image that failed to decode before is not tried
-    /// again.
+    /// renditions existed. With <paramref name="heal"/> set, the renditions whose files are gone are written
+    /// again, and such a rendition is dropped when its width is no longer made. An image that failed to
+    /// decode before is not tried again, and a failed rewrite waits <see cref="VariantBackfill.HealRetryAfter"/>.
+    /// Only the wait for the image's lock follows <paramref name="cancellationToken"/>. Once the lock is
+    /// held, the work finishes within <see cref="WriteTimeout"/> even when the request goes away.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
         DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
         bool heal = false)
     {
-        if (backfill.HasFailed(imageId))
+        if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
             return [];
         using var _ = await backfill.LockAsync(imageId, cancellationToken);
+        using var timeout = new CancellationTokenSource(WriteTimeout);
+        var token = timeout.Token;
         var generated = new List<GeneratedVariant>();
         var rows = new List<ContentImageVariant>();
         List<ContentImageVariant> existing = [];
         try
         {
-            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
-            if (backfill.HasFailed(imageId))
+            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(token);
+            // A request that waited for the lock does not try again what the request before it just failed.
+            if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
                 return existing;
             var missing = new List<ContentImageVariant>();
             if (heal)
             {
                 foreach (var row in existing)
                 {
-                    if (!await store.ExistsAsync(row.StoredPath, cancellationToken))
+                    if (!await store.ExistsAsync(row.StoredPath, token))
                         missing.Add(row);
                 }
             }
             if (existing.Count > 0 && missing.Count == 0)
                 return existing;
 
-            var result = await processor.GenerateWebpVariantsAsync(storedPath, cancellationToken);
+            var result = await processor.GenerateWebpVariantsAsync(storedPath, token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
             generated.AddRange(result.Variants);
-            if (generated.Count == 0)
-            {
-                // Only a file that cannot be decoded is remembered. A passing error gets another try.
-                if (result.Undecodable)
-                    backfill.RememberFailure(imageId);
-                return existing;
-            }
-
             if (existing.Count == 0)
             {
+                if (generated.Count == 0)
+                {
+                    // Only a file that cannot be decoded is remembered. A passing error gets another try.
+                    if (result.Undecodable)
+                        backfill.RememberFailure(imageId);
+                    return [];
+                }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                await db.SaveChangesAsync(cancellationToken);
+                await db.SaveChangesAsync(token);
                 return rows;
             }
 
-            // Each missing rendition takes the new file of its width. The other new files are not needed.
-            var used = new List<GeneratedVariant>();
+            if (result.Undecodable)
+            {
+                backfill.RememberFailure(imageId);
+                return existing;
+            }
+
+            // Each missing rendition takes the new file of its width. One whose width the options no longer
+            // make for this original is dropped. One that was not written stays, and the rewrite counts as failed.
+            var decoded = result.Widths.Count > 0;
+            var failed = !decoded;
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
-                if (fresh is null)
-                {
+                if (fresh is not null)
+                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                else if (decoded && !result.Widths.Contains(row.Width))
                     db.Remove(row);
-                    continue;
-                }
-                (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
-                used.Add(fresh);
+                else
+                    failed = true;
             }
-            await db.SaveChangesAsync(cancellationToken);
-            var unused = generated.Except(used).ToList();
+            await db.SaveChangesAsync(token);
             generated.Clear();
-            foreach (var variant in unused)
-                await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
+            if (failed)
+                backfill.RememberHealFailure(imageId);
+            else
+                backfill.ForgetHealFailure(imageId);
             return existing.Where(r => db.Entry(r).State != EntityState.Detached).ToList();
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
@@ -475,8 +490,8 @@ internal sealed class ContentImageService<TContext>(
                 db.Entry(row).State = EntityState.Detached;
             foreach (var variant in generated)
                 await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
-            if (cancellationToken.IsCancellationRequested)
-                throw;
+            if (heal)
+                backfill.RememberHealFailure(imageId);
             return [];
         }
     }

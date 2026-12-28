@@ -14,7 +14,8 @@ internal sealed record GeneratedVariant(int Width, string StoredPath, long SizeB
 /// True when the original cannot be decoded or is over a size cap, so a new try gives the same result.
 /// False after a passing error, such as a failed write.
 /// </param>
-internal sealed record VariantResult(IReadOnlyList<GeneratedVariant> Variants, bool Undecodable);
+/// <param name="Widths">The widths the options make for this original, empty when it was not decoded.</param>
+internal sealed record VariantResult(IReadOnlyList<GeneratedVariant> Variants, bool Undecodable, IReadOnlyList<int> Widths);
 
 /// <summary>The outcome of <see cref="ImageProcessor.ProbeAsync"/>.</summary>
 /// <param name="Dimensions">The dimensions as displayed, or <c>null</c> when the file cannot be read.</param>
@@ -74,9 +75,12 @@ internal sealed partial class ImageProcessor(
     /// at its displayed width up to <see cref="AppKitContentImagesOptions.MaxWidth"/>. If a width fails, the
     /// renditions already written are deleted again.
     /// </summary>
+    /// <param name="storedPath">The stored path of the original.</param>
+    /// <param name="cancellationToken">A token that cancels the work.</param>
+    /// <param name="only">The widths to write, or <c>null</c> for all of them. Other widths are skipped.</param>
     /// <returns>The renditions, or none with the reason.</returns>
     /// <exception cref="OperationCanceledException">When <paramref name="cancellationToken"/> is canceled. No renditions stay behind.</exception>
-    public async Task<VariantResult> GenerateWebpVariantsAsync(string storedPath, CancellationToken cancellationToken)
+    public async Task<VariantResult> GenerateWebpVariantsAsync(string storedPath, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
     {
         await _decodes.WaitAsync(cancellationToken);
         try
@@ -84,15 +88,16 @@ internal sealed partial class ImageProcessor(
             Interlocked.Increment(ref _decodeAttempts);
             using var original = await DecodeAsync(storedPath, cancellationToken);
             if (original is null)
-                return new VariantResult([], Undecodable: true);
-            return new VariantResult(await EncodeWidthsAsync(original, cancellationToken), Undecodable: false);
+                return new VariantResult([], Undecodable: true, []);
+            var widths = Widths(original.Width);
+            return new VariantResult(await EncodeWidthsAsync(original, widths.Where(w => only is null || only.Contains(w)), cancellationToken), Undecodable: false, widths);
         }
 #pragma warning disable CA1031 // Renditions are an optimization. The original stays servable when they fail.
         catch (Exception ex) when (ex is not OperationCanceledException)
 #pragma warning restore CA1031
         {
             LogGenerateFailed(ex, storedPath);
-            return new VariantResult([], Undecodable: false);
+            return new VariantResult([], Undecodable: false, []);
         }
         finally
         {
@@ -157,16 +162,20 @@ internal sealed partial class ImageProcessor(
         return oriented;
     }
 
-    private async Task<IReadOnlyList<GeneratedVariant>> EncodeWidthsAsync(SKBitmap original, CancellationToken cancellationToken)
+    // Each configured width below the displayed width, and the displayed width up to MaxWidth.
+    private List<int> Widths(int displayWidth)
     {
-        var fullWidth = Math.Min(original.Width, _options.MaxWidth);
-        var widths = _options.Widths
+        var fullWidth = Math.Min(displayWidth, _options.MaxWidth);
+        return _options.Widths
             .Where(w => w > 0 && w < fullWidth)
             .Append(fullWidth)
             .Distinct()
             .Order()
             .ToList();
+    }
 
+    private async Task<IReadOnlyList<GeneratedVariant>> EncodeWidthsAsync(SKBitmap original, IEnumerable<int> widths, CancellationToken cancellationToken)
+    {
         var results = new List<GeneratedVariant>();
         try
         {
