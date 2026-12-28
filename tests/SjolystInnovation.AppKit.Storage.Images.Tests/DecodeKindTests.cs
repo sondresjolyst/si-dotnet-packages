@@ -1,0 +1,167 @@
+using System.Buffers.Binary;
+using SkiaSharp;
+using Xunit;
+
+namespace SjolystInnovation.AppKit.Storage.Images.Tests;
+
+public class DecodeKindTests
+{
+    private static string? Buffered(byte[] file, SKEncodedImageFormat format) => DecodeKind.Buffered(new MemoryStream(file), format);
+
+    private static string? Jpeg(byte[] file) => Buffered(file, SKEncodedImageFormat.Jpeg);
+
+    private static string? Webp(byte[] file) => Buffered(file, SKEncodedImageFormat.Webp);
+
+    // The offset just past the first segment after SOI.
+    private static int FirstSegmentEnd(byte[] jpeg) => 4 + BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(4));
+
+    // The offset of the first segment with the given marker.
+    private static int SegmentStart(byte[] jpeg, byte marker)
+    {
+        for (var i = 2; i + 3 < jpeg.Length; i += 2 + BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(i + 2)))
+        {
+            if (jpeg[i + 1] == marker)
+                return i;
+        }
+        throw new InvalidOperationException($"The JPEG has no segment {marker:X2}.");
+    }
+
+    // The offset and length of the SOF0 segment, from its marker.
+    private static (int Start, int Length) Sof0(byte[] jpeg)
+    {
+        for (var i = 2; i + 3 < jpeg.Length; i += 2 + BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(i + 2)))
+        {
+            if (jpeg[i + 1] == 0xC0)
+                return (i, 2 + BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(i + 2)));
+        }
+        throw new InvalidOperationException("The JPEG has no SOF0 segment.");
+    }
+
+    private static byte[] WithRiffSize(byte[] webp)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(webp.AsSpan(4), (uint)(webp.Length - 8));
+        return webp;
+    }
+
+    [Fact]
+    public void A_baseline_jpeg_with_an_exif_thumbnail_decodes_in_rows() =>
+        Assert.Null(Jpeg(TestImages.WithThumbnail(TestImages.Jpeg(800, 600))));
+
+    [Fact]
+    public void An_opaque_lossy_webp_decodes_in_rows() =>
+        Assert.Null(Webp(TestImages.Webp(800, 600)));
+
+    [Fact]
+    public void A_progressive_jpeg_is_held_whole() =>
+        Assert.Equal("progressive JPEG", Jpeg(TestImages.ProgressiveJpeg(800, 600)));
+
+    [Fact]
+    public void A_progressive_jpeg_with_a_baseline_exif_thumbnail_is_held_whole() =>
+        Assert.Equal("progressive JPEG", Jpeg(TestImages.WithThumbnail(TestImages.ProgressiveJpeg(800, 600))));
+
+    [Fact]
+    public void A_progressive_frame_hidden_behind_a_pseudo_segment_before_a_baseline_decoy_is_held_whole()
+    {
+        // A decoder skips 0xFF 0x00 as stray bytes and reads the progressive frame. Read as a segment, its
+        // length would jump to the baseline decoy.
+        var progressive = TestImages.ProgressiveJpeg(800, 600);
+        var hidden = progressive[2..^2];
+        byte[] file = [0xFF, 0xD8, 0xFF, 0x00, (byte)((hidden.Length + 2) >> 8), (byte)(hidden.Length + 2), .. hidden, .. TestImages.Jpeg(800, 600)[2..]];
+
+        Assert.Equal("nonstandard JPEG", Jpeg(file));
+    }
+
+    [Fact]
+    public void A_jpeg_with_stray_bytes_between_segments_is_held_whole()
+    {
+        var jpeg = TestImages.Jpeg(800, 600);
+        var end = FirstSegmentEnd(jpeg);
+
+        Assert.Equal("nonstandard JPEG", Jpeg([.. jpeg[..end], 0x12, 0x34, .. jpeg[end..]]));
+    }
+
+    [Fact]
+    public void A_jpeg_with_two_frame_headers_is_held_whole()
+    {
+        var jpeg = TestImages.Jpeg(800, 600);
+        var (start, length) = Sof0(jpeg);
+
+        Assert.Equal("nonstandard JPEG", Jpeg([.. jpeg[..(start + length)], .. jpeg[start..(start + length)], .. jpeg[(start + length)..]]));
+    }
+
+    [Fact]
+    public void A_baseline_jpeg_with_a_second_scan_is_held_whole()
+    {
+        var jpeg = TestImages.Jpeg(800, 600);
+        // A scan header for the one gray component, with one byte of data, before EOI.
+        byte[] scan = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0];
+
+        Assert.Equal("multi-scan JPEG", Jpeg([.. jpeg[..^2], .. scan, .. jpeg[^2..]]));
+    }
+
+    [Fact]
+    public void A_baseline_jpeg_whose_first_scan_holds_one_of_its_three_components_is_held_whole()
+    {
+        var jpeg = TestImages.Jpeg(800, 600);
+        var sos = SegmentStart(jpeg, 0xDA);
+        byte[] scan = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0];
+
+        Assert.Equal("multi-scan JPEG", Jpeg([.. jpeg[..sos], .. scan, 0xFF, 0xD9]));
+    }
+
+    // An extended WebP: a VP8X chunk with the given flags, then the chunks of the simple files after it.
+    private static byte[] Extended(byte flags, params byte[][] simple)
+    {
+        byte[] vp8x = [.. "VP8X"u8, 10, 0, 0, 0, flags, 0, 0, 0, 0x1F, 0x03, 0, 0x57, 0x02, 0];
+        return WithRiffSize([.. "RIFF"u8, 0, 0, 0, 0, .. "WEBP"u8, .. vp8x, .. simple.SelectMany(f => f[12..])]);
+    }
+
+    [Fact]
+    public void An_extended_webp_with_one_vp8_chunk_decodes_in_rows() =>
+        Assert.Null(Webp(Extended(0, TestImages.Webp(800, 600))));
+
+    [Fact]
+    public void An_extended_webp_with_two_vp8_chunks_is_held_whole() =>
+        Assert.Equal("nonstandard WebP", Webp(Extended(0, TestImages.Webp(800, 600), TestImages.Webp(800, 600))));
+
+    [Theory]
+    [InlineData(0x10, "transparent WebP")]
+    [InlineData(0x02, "animated WebP")]
+    public void An_extended_webp_whose_flags_say_transparent_or_animated_is_held_whole(byte flags, string expected) =>
+        Assert.Equal(expected, Webp(Extended(flags, TestImages.Webp(800, 600))));
+
+    [Fact]
+    public void A_webp_with_a_chunk_out_of_place_is_held_whole()
+    {
+        byte[] exif = [.. "EXIF"u8, 2, 0, 0, 0, 0, 0];
+        byte[] vp8x = [.. "VP8X"u8, 10, 0, 0, 0, .. new byte[10]];
+
+        Assert.Equal("nonstandard WebP", Webp(WithRiffSize([.. TestImages.Webp(800, 600), .. exif])));
+        Assert.Equal("nonstandard WebP", Webp(WithRiffSize([.. TestImages.Webp(800, 600), .. vp8x])));
+    }
+
+    [Fact]
+    public void A_lossless_webp_is_held_whole() =>
+        Assert.Equal("lossless WebP", Webp(TestImages.Webp(800, 600, lossless: true)));
+
+    [Fact]
+    public void A_transparent_lossy_webp_is_held_whole() =>
+        Assert.Equal("transparent WebP", Webp(TestImages.Webp(800, 600, transparent: true)));
+
+    [Fact]
+    public void A_webp_whose_riff_size_does_not_match_the_file_is_held_whole() =>
+        Assert.Equal("nonstandard WebP", Webp([.. TestImages.Webp(800, 600), 0, 0]));
+
+    [Fact]
+    public void A_lossy_webp_with_a_second_image_chunk_is_held_whole()
+    {
+        var lossless = TestImages.Webp(80, 60, lossless: true);
+
+        Assert.Equal("lossless WebP", Webp(WithRiffSize([.. TestImages.Webp(800, 600), .. lossless[12..]])));
+        Assert.Equal("nonstandard WebP", Webp(WithRiffSize([.. TestImages.Webp(800, 600), .. TestImages.Webp(80, 60)[12..]])));
+    }
+
+    [Fact]
+    public void A_png_is_held_whole() =>
+        Assert.Equal("PNG", Buffered(TestImages.Png(80, 60), SKEncodedImageFormat.Png));
+}

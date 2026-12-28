@@ -72,7 +72,8 @@ internal static class ContentImageHandlers<TContext>
     // A new upload gets a new id, so an answer only changes after a rendition's file is lost. It is then
     // written again at the same width, or its width is dropped and the URL serves the next best width.
     internal const string ImmutableCache = "public, max-age=31536000, immutable";
-    // The original, or another rendition, stands in until the right rendition exists, so a browser asks
+    // Every upload gets its renditions before it is saved. Another rendition, or the original when no
+    // rendition file is left, stands in only while a lost rendition is written again, so a browser asks
     // again within the hour.
     internal const string ShortCache = "public, max-age=3600";
     // A page shows a handful of images. The cap only bounds a hostile request.
@@ -125,8 +126,9 @@ internal static class ContentImageHandlers<TContext>
 
     /// <summary>
     /// Serves the smallest rendition at least <paramref name="w"/> pixels wide, or the largest. Renditions
-    /// that are missing, or whose files are gone, are written first. Until that succeeds, the next best
-    /// rendition is served with a short cache, or the original when no rendition file is left.
+    /// that are missing, as for an image stored before uploads needed them, or whose files are gone, are
+    /// written first. Until that succeeds, the next best rendition is served with a short cache, or the
+    /// original when no rendition file is left.
     /// </summary>
     private static async Task<IResult> ServeWebpAsync(TContext db, IAppKitFileStore store, ContentImage image, int? w, HttpContext http)
     {

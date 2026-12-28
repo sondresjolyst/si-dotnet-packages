@@ -61,23 +61,12 @@ public class ContentImageEndpointTests
         Assert.Equal($"/bilder/{body.GetProperty("id").GetString()}", body.GetProperty("url").GetString());
     }
 
-    [Fact]
-    public async Task An_undecodable_upload_is_kept_without_dimensions_or_renditions()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        await UploadAsync(app, TestImages.BrokenPng());
-
-        var image = await app.WithDbAsync(db => db.Set<ContentImage>().Include(i => i.Variants).SingleAsync());
-        Assert.Equal((0, 0), (image.Width, image.Height));
-        Assert.Empty(image.Variants);
-        Assert.Single(app.Files());
-    }
-
     [Theory]
     [InlineData("pdf")]
     [InlineData("empty")]
     [InlineData("svg")]
+    [InlineData("avif")]
+    [InlineData("undecodable")]
     public async Task A_refused_upload_answers_a_validation_problem_and_stores_nothing(string kind)
     {
         await using var app = await TestApp.StartAsync();
@@ -85,9 +74,16 @@ public class ContentImageEndpointTests
         {
             "pdf" => [.. "%PDF-1.4"u8],
             "empty" => [],
+            "avif" => [0, 0, 0, 0x1C, .. "ftypavif"u8, 0, 0, 0, 0, .. "avifmif1miaf"u8, 0, 0, 0, 0],
+            "undecodable" => TestImages.BrokenPng(),
             _ => [.. "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"u8],
         };
-        var expected = kind == "empty" ? "Uploaded file is empty." : "Only PNG, JPEG, WebP, GIF, or AVIF files are accepted.";
+        var expected = kind switch
+        {
+            "empty" => "Uploaded file is empty.",
+            "undecodable" => "The image could not be read.",
+            _ => "Only PNG, JPEG, WebP, or GIF files are accepted.",
+        };
 
         var response = await app.SendAsync(HttpMethod.Post, Base, Form(file));
 

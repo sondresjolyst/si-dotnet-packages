@@ -37,16 +37,31 @@ public sealed class AppKitContentImagesOptions
     public int Quality { get; set; } = 80;
 
     /// <summary>
-    /// The longest side in pixels that renditions are made from. A larger image is served as uploaded, which
-    /// bounds the memory a decode takes. Defaults to 8000.
+    /// The longest side in pixels of the bitmap that renditions are made from, which bounds the memory a
+    /// decode takes. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other
+    /// larger image is refused. Defaults to 8000.
     /// </summary>
     public int MaxSourceDimension { get; set; } = 8000;
 
     /// <summary>
-    /// The most pixels, width times height, that renditions are made from. A larger image is served as
-    /// uploaded. Defaults to 40,000,000.
+    /// The most pixels, width times height, of the bitmap that renditions are made from. A larger baseline
+    /// JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused.
+    /// Defaults to 40,000,000.
     /// </summary>
     public long MaxSourcePixels { get; set; } = 40_000_000;
+
+    /// <summary>
+    /// The longest side in pixels of an image that is accepted at all, read from its header. A larger image
+    /// is refused before it is decoded. Defaults to 32768.
+    /// </summary>
+    public int MaxImageDimension { get; set; } = 32768;
+
+    /// <summary>
+    /// The most pixels, width times height, of an image that is accepted at all, read from its header. A
+    /// larger image is refused before it is decoded. Defaults to 250,000,000, above the 200 megapixels of
+    /// the largest phone cameras.
+    /// </summary>
+    public long MaxImagePixels { get; set; } = 250_000_000;
 
     /// <summary>The most images decoded and encoded at the same time. Defaults to 2.</summary>
     public int MaxConcurrentDecodes { get; set; } = 2;
@@ -56,15 +71,18 @@ public sealed class AppKitContentImagesOptions
 public interface IContentImageService
 {
     /// <summary>
-    /// Saves an upload, records its dimensions, writes its WebP renditions, and adds the rows. If saving the
-    /// rows fails, the files are deleted again.
+    /// Saves an upload, records its dimensions, writes its WebP renditions, and adds the rows. An upload that
+    /// gets no renditions is refused. If the renditions or the rows fail, the files are deleted again.
     /// </summary>
     /// <param name="content">The upload.</param>
     /// <param name="fileName">The client's file name.</param>
     /// <param name="userId">The id of the user who uploads the image.</param>
     /// <param name="cancellationToken">A token that cancels the upload.</param>
     /// <returns>The saved image with its renditions.</returns>
-    /// <exception cref="AppKitFileRefusedException">When the file is empty, too large, or not a PNG, JPEG, WebP, GIF, or AVIF image.</exception>
+    /// <exception cref="AppKitFileRefusedException">
+    /// When the file is empty, too large, not a PNG, JPEG, WebP, or GIF image, over the pixel limits, or cannot
+    /// be converted to WebP.
+    /// </exception>
     Task<ContentImage> CreateAsync(Stream content, string fileName, string? userId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -97,6 +115,9 @@ public static class AppKitContentImages
 {
     /// <summary>The key of the <see cref="IAppKitFileStore"/> that holds the images and their renditions.</summary>
     public const string StoreName = "content-images";
+
+    /// <summary>The kinds of upload that SkiaSharp decodes, so each one gets WebP renditions.</summary>
+    internal const AppKitFileKinds ContentImageKinds = AppKitFileKinds.Png | AppKitFileKinds.Jpeg | AppKitFileKinds.WebP | AppKitFileKinds.Gif;
 
     /// <summary>
     /// Registers <see cref="IContentImageService"/> on <typeparamref name="TContext"/> and the image store, with
@@ -137,7 +158,8 @@ public static class AppKitContentImages
             .Validate(o => !string.IsNullOrWhiteSpace(o.ImagesPath), "Storage:ImagesPath is required.")
             .Validate(o => o.MaxImageBytes > 0, "Storage:MaxImageBytes must be positive.")
             .Validate(o => o.Quality is >= 1 and <= 100, "The WebP quality must be from 1 to 100.")
-            .Validate(o => o.MaxWidth > 0 && o.MaxSourceDimension > 0 && o.MaxSourcePixels > 0, "MaxWidth, MaxSourceDimension, and MaxSourcePixels must be positive.")
+            .Validate(o => o.MaxWidth > 0 && o.MaxSourceDimension > 0 && o.MaxSourcePixels > 0 && o.MaxImageDimension > 0 && o.MaxImagePixels > 0,
+                "MaxWidth, MaxSourceDimension, MaxSourcePixels, MaxImageDimension, and MaxImagePixels must be positive.")
             .Validate(o => o.MaxConcurrentDecodes > 0, "MaxConcurrentDecodes must be positive.")
             .ValidateOnStart();
         services.AddAppKitFileStore(StoreName, _ => { });
@@ -146,7 +168,7 @@ public static class AppKitContentImages
             {
                 store.Path = images.Value.ImagesPath;
                 store.MaxBytes = images.Value.MaxImageBytes;
-                store.Allowed = AppKitFileKinds.Images;
+                store.Allowed = ContentImageKinds;
             });
         services.TryAddSingleton<ImageProcessor>();
         services.TryAddSingleton(TimeProvider.System);
@@ -179,6 +201,9 @@ internal sealed class ContentImageService<TContext>(
             var dimensions = (await processor.ProbeAsync(stored.StoredPath, cancellationToken)).Dimensions;
             var generated = await processor.GenerateWebpVariantsAsync(stored.StoredPath, cancellationToken);
             variants.AddRange(generated.Variants);
+            // Every stored image has renditions, so the WebP route always answers WebP.
+            if (variants.Count == 0)
+                throw new AppKitFileRefusedException(generated.Refusal ?? ImageProcessor.NotConverted);
             var image = new ContentImage
             {
                 FileName = stored.FileName,
@@ -193,8 +218,6 @@ internal sealed class ContentImageService<TContext>(
                 image.Variants.Add(Row(image.Id, variant));
             db.Set<ContentImage>().Add(image);
             await db.SaveChangesAsync(cancellationToken);
-            if (generated.Undecodable)
-                backfill.RememberFailure(image.Id);
             return image;
         }
         catch

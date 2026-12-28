@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -11,11 +12,12 @@ internal sealed record GeneratedVariant(int Width, string StoredPath, long SizeB
 /// <summary>The outcome of <see cref="ImageProcessor.GenerateWebpVariantsAsync"/>.</summary>
 /// <param name="Variants">The renditions written, smallest first.</param>
 /// <param name="Undecodable">
-/// True when the original cannot be decoded or is over a size cap, so a new try gives the same result.
+/// True when the original cannot be decoded or is over a size limit, so a new try gives the same result.
 /// False after a passing error, such as a failed write.
 /// </param>
 /// <param name="Widths">The widths the options make for this original, empty when it was not decoded.</param>
-internal sealed record VariantResult(IReadOnlyList<GeneratedVariant> Variants, bool Undecodable, IReadOnlyList<int> Widths);
+/// <param name="Refusal">Why an undecodable original was not decoded, worded for the person who uploads it.</param>
+internal sealed record VariantResult(IReadOnlyList<GeneratedVariant> Variants, bool Undecodable, IReadOnlyList<int> Widths, string? Refusal = null);
 
 /// <summary>The outcome of <see cref="ImageProcessor.ProbeAsync"/>.</summary>
 /// <param name="Dimensions">The dimensions as displayed, or <c>null</c> when the file cannot be read.</param>
@@ -28,6 +30,12 @@ internal sealed partial class ImageProcessor(
     [FromKeyedServices(AppKitContentImages.StoreName)] IAppKitFileStore store,
     ILogger<ImageProcessor> logger) : IDisposable
 {
+    /// <summary>The refusal for an image that no codec can read.</summary>
+    internal const string Unreadable = "The image could not be read.";
+
+    /// <summary>The refusal for an image whose renditions failed for a passing reason.</summary>
+    internal const string NotConverted = "The image could not be converted to WebP.";
+
     private readonly AppKitContentImagesOptions _options = options.Value;
     // A decode can take hundreds of megabytes, so only a few run at once.
     private readonly SemaphoreSlim _decodes = new(options.Value.MaxConcurrentDecodes, options.Value.MaxConcurrentDecodes);
@@ -111,13 +119,14 @@ internal sealed partial class ImageProcessor(
         try
         {
             Interlocked.Increment(ref _decodeAttempts);
-            using var original = await DecodeAsync(storedPath, cancellationToken);
+            var (original, refusal) = await DecodeAsync(storedPath, cancellationToken);
             if (original is null)
-                return new VariantResult([], Undecodable: true, []);
+                return new VariantResult([], Undecodable: true, [], refusal);
+            using var _ = original;
             var widths = Widths(original.Width);
             return new VariantResult(await EncodeWidthsAsync(original, widths.Where(w => only is null || only.Contains(w)), cancellationToken), Undecodable: false, widths);
         }
-#pragma warning disable CA1031 // Renditions are an optimization. The original stays servable when they fail.
+#pragma warning disable CA1031 // The result reports the failure. An upload is then refused, and a backfill tries again later.
         catch (Exception ex) when (ex is not OperationCanceledException)
 #pragma warning restore CA1031
         {
@@ -138,30 +147,48 @@ internal sealed partial class ImageProcessor(
     }
 
     /// <summary>
-    /// Decodes a stored original, oriented as displayed. A codec that can scale, such as JPEG, decodes at the
-    /// smallest supported size whose displayed width is still at least
-    /// <see cref="AppKitContentImagesOptions.MaxWidth"/>. A codec that cannot, such as PNG or GIF, decodes at
-    /// full size.
+    /// Decodes a stored original, oriented as displayed. The size comes from the header before any pixels
+    /// are decoded, and an image over <see cref="AppKitContentImagesOptions.MaxImageDimension"/> or
+    /// <see cref="AppKitContentImagesOptions.MaxImagePixels"/> is refused outright. An image whose decoder
+    /// holds it whole in memory, as <see cref="DecodeKind"/> reads from its bytes, is refused when its full
+    /// size is over <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> or
+    /// <see cref="AppKitContentImagesOptions.MaxSourcePixels"/>. A codec that can scale decodes at the
+    /// smallest power-of-two reduction whose displayed width is still at least
+    /// <see cref="AppKitContentImagesOptions.MaxWidth"/>, and smaller still when that bitmap is over those
+    /// limits. No bitmap over those limits is allocated.
     /// </summary>
-    /// <returns>The bitmap, or <c>null</c> when the file cannot be decoded or is over a size cap.</returns>
-    private async Task<SKBitmap?> DecodeAsync(string storedPath, CancellationToken cancellationToken)
+    /// <returns>The bitmap, or <c>null</c> with the refusal when the file cannot be decoded or is over a size limit.</returns>
+    private async Task<(SKBitmap? Bitmap, string? Refusal)> DecodeAsync(string storedPath, CancellationToken cancellationToken)
     {
         await using var input = await store.OpenReadAsync(storedPath, cancellationToken);
         using var codec = SKCodec.Create(input);
         if (codec is null)
         {
             LogUndecodable(storedPath);
-            return null;
+            return (null, Unreadable);
         }
 
         var info = codec.Info;
-        if (info.Width == 0 || info.Height == 0)
-            return null;
-        if (info.Width > _options.MaxSourceDimension || info.Height > _options.MaxSourceDimension
-            || (long)info.Width * info.Height > _options.MaxSourcePixels)
+        if (info.Width <= 0 || info.Height <= 0)
+            return (null, Unreadable);
+        if (info.Width > _options.MaxImageDimension || info.Height > _options.MaxImageDimension)
         {
             LogTooLarge(storedPath, info.Width, info.Height);
-            return null;
+            return (null, string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxImageDimension} pixel limit per side."));
+        }
+        if ((long)info.Width * info.Height > _options.MaxImagePixels)
+        {
+            LogTooLarge(storedPath, info.Width, info.Height);
+            return (null, $"The image exceeds the {DescribePixels(_options.MaxImagePixels)} limit.");
+        }
+        // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
+        string? buffered;
+        await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
+            buffered = DecodeKind.Buffered(raw, codec.EncodedFormat);
+        if (buffered is not null && !FitsBitmap(info.Size))
+        {
+            LogTooLarge(storedPath, info.Width, info.Height);
+            return (null, OverBitmapLimits(info.Size, buffered));
         }
 
         // The renditions are as wide as the image is displayed, so a quarter turn measures the stored height.
@@ -176,23 +203,60 @@ internal sealed partial class ImageProcessor(
         var size = sample == 1 ? info.Size : codec.GetScaledDimensions(1f / sample);
         if (DisplayWidth(size) < targetWidth)
             size = info.Size;
+        // A bitmap over the limits is decoded smaller, as far as the codec scales.
+        while (!FitsBitmap(size))
+        {
+            sample *= 2;
+            var smaller = codec.GetScaledDimensions(1f / sample);
+            if (smaller.Width >= size.Width && smaller.Height >= size.Height)
+                break;
+            size = smaller;
+        }
+        if (!FitsBitmap(size))
+        {
+            LogTooLarge(storedPath, info.Width, info.Height);
+            return (null, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
+        }
 
         var decodeInfo = new SKImageInfo(size.Width, size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
         var decoded = SKBitmap.Decode(codec, decodeInfo);
-        if (decoded is null && size != info.Size)
+        if (decoded is null && size != info.Size && FitsBitmap(info.Size))
             decoded = SKBitmap.Decode(codec, decodeInfo.WithSize(info.Width, info.Height));
         if (decoded is null)
         {
             LogUndecodable(storedPath);
-            return null;
+            return (null, Unreadable);
         }
 
         // SKBitmap.Decode ignores the EXIF orientation, so it is applied here.
         var oriented = Orient(decoded, codec.EncodedOrigin);
         if (!ReferenceEquals(oriented, decoded))
             decoded.Dispose();
-        return oriented;
+        return (oriented, null);
     }
+
+    private bool FitsBitmap(SKSizeI size) =>
+        size.Width <= _options.MaxSourceDimension && size.Height <= _options.MaxSourceDimension
+        && (long)size.Width * size.Height <= _options.MaxSourcePixels;
+
+    private string OverBitmapLimits(SKSizeI size, string encoding) =>
+        (long)size.Width * size.Height > _options.MaxSourcePixels
+            ? $"The image exceeds the {DescribePixels(_options.MaxSourcePixels)} limit for {encoding} files."
+            : string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxSourceDimension} pixel limit per side for {encoding} files.");
+
+    private static string DescribePixels(long pixels) =>
+        pixels % 1_000_000 == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{pixels / 1_000_000} megapixel")
+            : string.Create(CultureInfo.InvariantCulture, $"{pixels} pixel");
+
+    private static string FormatName(SKEncodedImageFormat format) => format switch
+    {
+        SKEncodedImageFormat.Png => "PNG",
+        SKEncodedImageFormat.Gif => "GIF",
+        SKEncodedImageFormat.Jpeg => "JPEG",
+        SKEncodedImageFormat.Webp => "WebP",
+        _ => format.ToString().ToUpperInvariant(),
+    };
 
     // Each configured width below the displayed width, and the displayed width up to MaxWidth.
     private List<int> Widths(int displayWidth)
@@ -295,7 +359,7 @@ internal sealed partial class ImageProcessor(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not decode image {StoredPath} for WebP renditions")]
     private partial void LogUndecodable(string storedPath);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} ({Width}x{Height}) is over the size cap, so it gets no WebP renditions")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} ({Width}x{Height}) is over the size limits, so it gets no WebP renditions")]
     private partial void LogTooLarge(string storedPath, int width, int height);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed writing WebP renditions for {StoredPath}")]
