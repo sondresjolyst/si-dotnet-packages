@@ -537,6 +537,47 @@ public class ContentImageEndpointTests
     }
 
     [Fact]
+    public async Task Deleting_an_image_waits_for_a_write_of_its_renditions()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        Assert.Equal(7, app.Files().Length);
+        var held = await app.Backfill.LockAsync(id, CancellationToken.None);
+
+        var delete = app.SendAsync(HttpMethod.Delete, $"{Base}/{id}");
+        await WaitUntilAsync(() => app.Backfill.UsersOf(id) == 2);
+
+        Assert.False(delete.IsCompleted);
+        Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        held.Dispose();
+        Assert.Equal(HttpStatusCode.NoContent, (await delete).StatusCode);
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImageVariant>().CountAsync()));
+        Assert.Empty(app.Files());
+    }
+
+    [Fact]
+    public async Task A_rewrite_stops_when_the_app_stops_and_leaves_no_new_files()
+    {
+        await using var app = await TestApp.StartAsync(flaky: true);
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 640);
+        await DeleteRenditionAsync(app, 768);
+        var paths = await PathsAsync(app);
+        var files = app.Files().Length;
+        var hold = app.Flaky.HoldWrites();
+
+        var request = app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
+        await app.Flaky.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        app.StopApplication();
+        hold.SetResult();
+        app.Flaky.Hold = null;
+        await AssertStandInAsync(await request);
+
+        Assert.Equal(paths, await PathsAsync(app));
+        Assert.Equal(files, app.Files().Length);
+    }
+
+    [Fact]
     public async Task A_rendition_the_store_refuses_keeps_its_row()
     {
         await using var app = await TestApp.StartAsync(flaky: true);

@@ -248,6 +248,9 @@ public sealed class TestApp : IAsyncDisposable
 
     public IAppKitFileStore Store => Services.GetRequiredKeyedService<IAppKitFileStore>(AppKitContentImages.StoreName);
 
+    /// <summary>Signals the app to stop, as a pod shutdown does. The test server keeps serving until disposed.</summary>
+    public void StopApplication() => Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
     internal ImageProcessor Processor => Services.GetRequiredService<ImageProcessor>();
 
     internal VariantBackfill Backfill => Services.GetRequiredService<VariantBackfill>();
