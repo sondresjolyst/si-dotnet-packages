@@ -13,14 +13,16 @@ public sealed class MemoryMeasured;
 
 /// <summary>
 /// Records the largest working set of the process while it is alive, which counts the native memory a
-/// decoder writes, and the managed bytes allocated meanwhile.
+/// decoder writes, and the managed bytes allocated meanwhile. On Linux the kernel keeps the peak itself,
+/// reset at the start, so no sampler adds garbage of its own.
 /// </summary>
 internal sealed class PeakMemory : IDisposable
 {
     private readonly long _baseline;
     private readonly long _allocatedBefore;
+    private readonly bool _kernelPeak;
     private long _allocated;
-    private readonly Thread _thread;
+    private readonly Thread? _thread;
     private long _peak;
     private volatile bool _stop;
 
@@ -29,9 +31,12 @@ internal sealed class PeakMemory : IDisposable
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+        _kernelPeak = OperatingSystem.IsLinux() && ResetKernelPeak();
         using var process = Process.GetCurrentProcess();
-        _baseline = _peak = process.WorkingSet64;
+        _baseline = _peak = _kernelPeak ? Status("VmRSS:") : process.WorkingSet64;
         _allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        if (_kernelPeak)
+            return;
         _thread = new Thread(() =>
         {
             using var sampled = Process.GetCurrentProcess();
@@ -43,6 +48,27 @@ internal sealed class PeakMemory : IDisposable
             }
         }) { IsBackground = true };
         _thread.Start();
+    }
+
+    // Writing 5 to clear_refs sets the peak resident size back to the current one.
+    private static bool ResetKernelPeak()
+    {
+        try
+        {
+            File.WriteAllText("/proc/self/clear_refs", "5");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    // A size in bytes from /proc/self/status, where the kernel writes it in kB.
+    private static long Status(string key)
+    {
+        var line = File.ReadLines("/proc/self/status").First(l => l.StartsWith(key, StringComparison.Ordinal));
+        return long.Parse(line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1], System.Globalization.CultureInfo.InvariantCulture) * 1024;
     }
 
     /// <summary>How far the working set grew above where it started, in bytes.</summary>
@@ -71,8 +97,10 @@ internal sealed class PeakMemory : IDisposable
             return;
         _stop = true;
         _allocated = GC.GetTotalAllocatedBytes(precise: true) - _allocatedBefore;
+        if (_kernelPeak)
+            _peak = Status("VmHWM:");
         // The sampler sleeps a millisecond at a time, so it stops at once.
-        if (!_thread.Join(TimeSpan.FromSeconds(10)))
+        else if (!_thread!.Join(TimeSpan.FromSeconds(10)))
             throw new TimeoutException("The memory sampler did not stop.");
     }
 }
@@ -147,15 +175,16 @@ public sealed class LargeImageTests
     }
 
     [Fact(Timeout = 120_000)]
-    public async Task A_long_screenshot_jpeg_over_the_pixel_cap_decodes_at_half_size()
+    public async Task A_long_screenshot_jpeg_decodes_at_the_largest_eighth_scale_whose_renditions_fit_the_memory_limit()
     {
-        // 48 megapixels, but only 3000 wide, so a decode at MaxWidth would still be over the cap.
+        // 48 megapixels, but only 3000 wide, so a decode at MaxWidth would still be over the cap. At half size
+        // its widest rendition, 1500 by 8000, would take more than the default 224 MiB to encode.
         var screenshot = TestImages.Jpeg(3000, 16_000);
         await using var app = await TestApp.StartAsync(storage: LargeUploads);
 
         var image = await app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(screenshot), "scroll.jpg", "u1"));
 
-        Assert.Equal([384, 640, 768, 1024, 1366, 1500], image.Variants.Select(v => v.Width).Order());
+        Assert.Equal([384, 640, 768, 1024, 1125], image.Variants.Select(v => v.Width).Order());
     }
 
     [Fact(Timeout = 120_000)]
@@ -174,15 +203,15 @@ public sealed class LargeImageTests
         }
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("The image exceeds the 40 megapixel limit for PNG files.", (await JsonAsync(response)).GetProperty("errors").GetProperty("file")[0].GetString());
+        Assert.Equal("The image exceeds the 40 megapixel limit for PNG files. Save it as a standard JPEG, or make it smaller, and try again.", (await JsonAsync(response)).GetProperty("errors").GetProperty("file")[0].GetString());
         Assert.True(growth < 100 * MB, $"The working set grew {growth / MB} MB.");
         Assert.Empty(app.Files());
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
     }
 
     [Theory(Timeout = 120_000)]
-    [InlineData("progressive", "The image exceeds the 40 megapixel limit for progressive JPEG files.")]
-    [InlineData("lossless", "The image exceeds the 40 megapixel limit for lossless WebP files.")]
+    [InlineData("progressive", "The image exceeds the 40 megapixel limit for progressive JPEG files. Save it as a standard JPEG, or make it smaller, and try again.")]
+    [InlineData("lossless", "The image exceeds the 40 megapixel limit for lossless WebP files. Save it as a standard JPEG, or make it smaller, and try again.")]
     public async Task An_image_whose_decoder_holds_it_whole_is_refused_over_the_pixel_cap_before_it_is_decoded(string kind, string expected)
     {
         // The progressive JPEG is 230 KB on disk and takes 240 MB of coefficients to decode.
@@ -205,9 +234,92 @@ public sealed class LargeImageTests
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
     }
 
+    // Crafted files of a few hundred KB whose decoders keep far more than their bitmaps: a four-component
+    // progressive JPEG keeps 8 bytes a pixel of coefficients, a 16-bit RGBA interlaced PNG 8 bytes a pixel of
+    // rows, and a GIF decode 4 bytes a pixel of its screen.
+    private static byte[] Crafted(string kind, int width, int height) => kind switch
+    {
+        "jpeg" => TestImages.ProgressiveJpeg(width, height, components: 4),
+        "png" => TestImages.InterlacedPng16(width, height),
+        _ => TestImages.FlatGif(width, height),
+    };
+
     [Theory(Timeout = 120_000)]
-    [InlineData("png", "The image exceeds the 32768 pixel limit per side.")]
-    [InlineData("jpeg", "The image exceeds the 250 megapixel limit.")]
+    [InlineData("jpeg", 4700, 4700)]
+    [InlineData("png", 4000, 4000)]
+    [InlineData("gif", 6300, 6300)]
+    public async Task A_crafted_image_just_under_the_memory_limit_converts_within_its_estimate(string kind, int width, int height)
+    {
+        var file = Crafted(kind, width, height);
+        await using var app = await TestApp.StartAsync();
+
+        HttpResponseMessage upload;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            upload = await app.SendAsync(HttpMethod.Post, Base, Form(file, $"crafted.{kind}"));
+            growth = memory.Growth;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        var plan = await app.Processor.PlanAsync(stored, CancellationToken.None);
+        Assert.True(plan.Cost <= new AppKitContentImagesOptions().MaxDecodeBytes, $"The estimate is {plan.Cost / MB} MB.");
+        // The estimate is the most the decode takes. The margin is for the request and the test host.
+        Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
+    }
+
+    [Theory(Timeout = 120_000)]
+    [InlineData("jpeg", 6300, 6300, "progressive JPEG")]
+    [InlineData("jpeg", 3999, 8000, "progressive JPEG")]
+    [InlineData("jpeg", 5200, 5200, "progressive JPEG")]
+    [InlineData("png", 6300, 6300, "PNG")]
+    [InlineData("png", 4100, 4100, "PNG")]
+    public async Task A_crafted_image_over_the_memory_limit_is_refused_before_it_is_decoded(string kind, int width, int height, string encoding)
+    {
+        var file = Crafted(kind, width, height);
+        await using var app = await TestApp.StartAsync();
+
+        HttpResponseMessage response;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            response = await app.SendAsync(HttpMethod.Post, Base, Form(file, $"crafted.{kind}"));
+            growth = memory.Growth;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal($"The image is too large to convert as a {encoding} file. Save it as a standard JPEG, or make it smaller, and try again.",
+            (await JsonAsync(response)).GetProperty("title").GetString());
+        Assert.True(growth < 50 * MB, $"The working set grew {growth / MB} MB.");
+        Assert.Empty(app.Files());
+    }
+
+    [Fact(Timeout = 180_000)]
+    public async Task Two_crafted_images_uploaded_at_once_convert_one_after_the_other_within_the_total()
+    {
+        var jpeg = Crafted("jpeg", 4700, 4700);
+        var png = Crafted("png", 4000, 4000);
+        await using var app = await TestApp.StartAsync();
+
+        HttpResponseMessage[] uploads;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            uploads = await Task.WhenAll(
+                app.SendAsync(HttpMethod.Post, Base, Form(jpeg, "a.jpg")),
+                app.SendAsync(HttpMethod.Post, Base, Form(png, "b.png")));
+            growth = memory.Growth;
+        }
+
+        Assert.All(uploads, u => Assert.Equal(HttpStatusCode.OK, u.StatusCode));
+        // Each would take most of the 224 MiB, so the second waits for the first.
+        Assert.True(growth < new AppKitContentImagesOptions().MaxTotalDecodeBytes + 16 * MB, $"The working set grew {growth / MB} MB.");
+    }
+
+    [Theory(Timeout = 120_000)]
+    [InlineData("png", "The image exceeds the 32768 pixel limit per side. Make it smaller and try again.")]
+    [InlineData("jpeg", "The image exceeds the 250 megapixel limit. Make it smaller and try again.")]
     public async Task A_crafted_header_over_the_image_limits_is_refused_before_it_is_decoded(string kind, string expected)
     {
         var file = kind == "png" ? TestImages.GrayPng(100_000, 100_000, rows: 10) : TestImages.JpegClaiming(20_000, 20_000);

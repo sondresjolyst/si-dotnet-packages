@@ -474,7 +474,7 @@ public class ContentImageEndpointTests
         await AssertStandInAsync(response);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task A_request_that_goes_away_while_waiting_for_a_decode_leaves_nothing_remembered()
     {
         await using var app = await TestApp.StartAsync();
@@ -483,7 +483,7 @@ public class ContentImageEndpointTests
         var files = app.Files().Length;
         var attempts = app.Processor.DecodeAttempts;
         // Other images take both decode slots.
-        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None) };
+        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(0, CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(0, CancellationToken.None) };
         using var abort = new CancellationTokenSource();
 
         var request = app.Client.GetAsync($"{Base}/{id}.webp?w=700", abort.Token);
@@ -510,13 +510,31 @@ public class ContentImageEndpointTests
         Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
+    public async Task A_first_request_waits_until_its_decode_fits_in_the_memory_total()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 768);
+        // Another decode holds all of the total but one byte, and a decode slot is still free.
+        var held = await app.Processor.WaitForDecodeSlotAsync(new AppKitContentImagesOptions().MaxTotalDecodeBytes - 1, CancellationToken.None);
+
+        var request = app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
+        await WaitUntilAsync(() => app.Processor.DecodeWaiters == 1);
+        held.Dispose();
+        var response = await request.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+        Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+    }
+
+    [Fact(Timeout = 60_000)]
     public async Task The_write_timeout_starts_once_a_decode_slot_is_held()
     {
         await using var app = await TestApp.StartAsync();
         var id = await UploadAsync(app, TestImages.Png(1600, 900));
         await DeleteRenditionAsync(app, 768);
-        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None) };
+        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(0, CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(0, CancellationToken.None) };
 
         var request = app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
         await WaitUntilAsync(() => app.Processor.DecodeWaiters == 1);

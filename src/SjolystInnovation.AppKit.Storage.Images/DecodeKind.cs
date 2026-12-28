@@ -3,13 +3,26 @@ using SkiaSharp;
 
 namespace SjolystInnovation.AppKit.Storage.Images;
 
+/// <summary>What <see cref="DecodeKind.Read"/> finds in an image's bytes.</summary>
+/// <param name="Buffered">
+/// The encoding when its decoder holds the whole image in memory, such as <c>progressive JPEG</c>, or
+/// <c>null</c> when it decodes in rows at a reduced scale.
+/// </param>
+/// <param name="WorkingBytes">
+/// The memory in bytes that the decoder takes on top of the bitmap it decodes into, at any scale.
+/// </param>
+internal readonly record struct DecodeInfo(string? Buffered, long WorkingBytes);
+
 /// <summary>
 /// Reads from an image's bytes whether its decoder works through it in rows at a reduced scale, or holds
-/// the whole image in memory first. Only a baseline JPEG with every component in its one scan, and an
-/// opaque lossy WebP, decode in rows. A progressive or multi-scan JPEG keeps every coefficient, and a
-/// lossless, transparent, or animated WebP keeps a full-size plane. The check fails closed: a file counts
-/// as decoding in rows only when its structure is strict and leaves no doubt. Decoders skip stray bytes
-/// that this check refuses, so a file cannot show the check one structure and the decoder another.
+/// the whole image in memory first, and how much memory the decoder takes. Only a baseline JPEG with every
+/// component in its one scan, and an opaque lossy WebP, decode in rows. A progressive or multi-scan JPEG
+/// keeps every coefficient, an interlaced PNG keeps every row, and a lossless, transparent, or animated WebP
+/// keeps a full-size plane. The check fails closed: a file counts as decoding in rows only when its
+/// structure is strict and leaves no doubt, and a file it cannot read gets the most memory any decoder
+/// takes. Decoders skip stray bytes that this check refuses, so a file cannot show the check one structure
+/// and the decoder another. The WebP check seeks, so it needs a seekable stream and names any other stream
+/// a nonstandard WebP.
 /// </summary>
 internal static class DecodeKind
 {
@@ -18,35 +31,52 @@ internal static class DecodeKind
     private const string NonstandardJpeg = "nonstandard JPEG";
     private const string NonstandardWebp = "nonstandard WebP";
 
-    /// <summary>
-    /// Names the encoding when its decoder holds the whole image in memory, such as <c>progressive JPEG</c>.
-    /// Returns <c>null</c> when it decodes in rows at a reduced scale.
-    /// </summary>
+    // The most a decoder takes a pixel, measured for a four-component JPEG and a 16-bit RGBA interlaced PNG.
+    private const long MostBytesPerPixel = 8;
+    // A libjpeg coefficient is two bytes, for each sample of each component.
+    private const long BytesPerCoefficient = 2;
+    // libwebp decodes a lossless image, or a lossless alpha plane, into four bytes a pixel.
+    private const long LosslessBytesPerPixel = 4;
+
+    /// <summary>Reads how an image decodes and how much memory its decoder takes.</summary>
     /// <param name="input">The image file, read from its start.</param>
     /// <param name="format">The format the codec found.</param>
-    public static string? Buffered(Stream input, SKEncodedImageFormat format) => format switch
+    /// <param name="size">The size the codec read from the header.</param>
+    /// <param name="fileBytes">The size of the file, which the WebP decoder holds in memory.</param>
+    public static DecodeInfo Read(Stream input, SKEncodedImageFormat format, SKSizeI size, long fileBytes)
     {
-        SKEncodedImageFormat.Jpeg => Jpeg(new BufferedStream(input, 64 * 1024)),
-        SKEncodedImageFormat.Webp => Webp(input),
-        SKEncodedImageFormat.Png => "PNG",
-        SKEncodedImageFormat.Gif => "GIF",
-        _ => format.ToString().ToUpperInvariant(),
-    };
+        var pixels = (long)size.Width * size.Height;
+        return format switch
+        {
+            SKEncodedImageFormat.Jpeg => Jpeg(new BufferedStream(input, 64 * 1024), pixels),
+            SKEncodedImageFormat.Webp => Webp(input, pixels, fileBytes),
+            SKEncodedImageFormat.Png => new("PNG", Png(input, pixels)),
+            // Measured: a GIF decode goes through a full-size frame of four bytes a pixel.
+            SKEncodedImageFormat.Gif => new("GIF", 4 * pixels),
+            _ => new(format.ToString().ToUpperInvariant(), MostBytesPerPixel * pixels),
+        };
+    }
 
     // Streams only for SOI, segments back to back, one SOF0 or SOF1, one interleaved scan, and EOI right
-    // after that scan's entropy-coded data.
-    private static string? Jpeg(Stream input)
+    // after that scan's entropy-coded data. Any other JPEG keeps the coefficients its frame header sizes.
+    private static DecodeInfo Jpeg(Stream input, long pixels)
     {
+        var unknown = new DecodeInfo(NonstandardJpeg, MostBytesPerPixel * pixels);
         if (input.ReadByte() != 0xFF || input.ReadByte() != 0xD8)
-            return NonstandardJpeg;
+            return unknown;
         var frame = -1;
         var components = 0;
+        long coefficients = 0;
+        // The codec keeps the application segments, such as EXIF, XMP, and ICC, in memory while it decodes.
+        long segments = 0;
         Span<byte> header = stackalloc byte[6];
+        Span<byte> sampling = stackalloc byte[3 * 255];
         while (true)
         {
+            var nonstandard = frame < 0 ? unknown : new DecodeInfo(NonstandardJpeg, coefficients);
             // Between segments the next byte must start a marker. Fill bytes of 0xFF may come first.
             if (input.ReadByte() != 0xFF)
-                return NonstandardJpeg;
+                return nonstandard;
             int marker;
             do
             {
@@ -55,40 +85,105 @@ internal static class DecodeKind
             while (marker == 0xFF);
             // 0x00, the restart markers, a second SOI, an EOI, or the end of the file have no place before the scan.
             if (marker is < 0 or 0x00 or 0x01 or (>= 0xD0 and <= 0xD9))
-                return NonstandardJpeg;
+                return nonstandard;
             var length = ReadUInt16(input);
             if (length < 2)
-                return NonstandardJpeg;
+                return nonstandard;
 
             if (marker is >= 0xC0 and <= 0xCF and not 0xC4 and not 0xC8 and not 0xCC)
             {
                 if (frame >= 0)
-                    return NonstandardJpeg;
-                frame = marker;
-                if (frame is not (0xC0 or 0xC1))
-                    return frame is 0xC2 or 0xC6 or 0xCA or 0xCE ? ProgressiveJpeg : MultiScanJpeg;
+                    return nonstandard;
                 if (length < 8 || input.ReadAtLeast(header, 6, throwOnEndOfStream: false) < 6)
-                    return NonstandardJpeg;
+                    return unknown;
                 components = header[5];
-                if (components == 0 || length != 8 + 3 * components || !Skip(input, length - 8))
-                    return NonstandardJpeg;
+                if (components == 0 || length != 8 + 3 * components)
+                    return unknown;
+                var frameComponents = sampling[..(3 * components)];
+                if (input.ReadAtLeast(frameComponents, frameComponents.Length, throwOnEndOfStream: false) < frameComponents.Length
+                    || Samples(BinaryPrimitives.ReadUInt16BigEndian(header[3..]), BinaryPrimitives.ReadUInt16BigEndian(header[1..]), frameComponents) is not { } samples)
+                    return unknown;
+                frame = marker;
+                coefficients = BytesPerCoefficient * samples;
+                if (frame is not (0xC0 or 0xC1))
+                    return new(frame is 0xC2 or 0xC6 or 0xCA or 0xCE ? ProgressiveJpeg : MultiScanJpeg, coefficients);
                 continue;
             }
 
             if (marker == 0xDA)
             {
+                if (frame < 0)
+                    return unknown;
                 // A first scan with fewer components than the frame means more scans follow.
-                if (frame < 0 || input.ReadByte() != components || length != 6 + 2 * components)
-                    return frame < 0 ? NonstandardJpeg : MultiScanJpeg;
+                if (input.ReadByte() != components || length != 6 + 2 * components)
+                    return new(MultiScanJpeg, coefficients);
                 if (!Skip(input, length - 3))
-                    return NonstandardJpeg;
-                // Any marker after the scan other than EOI may start another scan.
-                return SkipEntropyData(input) == 0xD9 ? null : MultiScanJpeg;
+                    return nonstandard;
+                // Any marker after the scan other than EOI may start another scan. A file that ends first is cut short.
+                return SkipEntropyData(input) switch
+                {
+                    0xD9 => new(null, segments),
+                    < 0 => nonstandard,
+                    _ => new(MultiScanJpeg, coefficients),
+                };
             }
 
+            if (marker is >= 0xE0 and <= 0xEF)
+                segments += length;
             if (!Skip(input, length - 2))
-                return NonstandardJpeg;
+                return nonstandard;
         }
+    }
+
+    // The samples libjpeg keeps for a whole frame: the blocks of each component, padded to its sampling
+    // factors as libjpeg pads them, 64 samples each. Null when a sampling factor is outside 1 to 4.
+    private static long? Samples(int width, int height, ReadOnlySpan<byte> components)
+    {
+        int maxH = 0, maxV = 0;
+        for (var i = 0; i < components.Length; i += 3)
+        {
+            int h = components[i + 1] >> 4, v = components[i + 1] & 0x0F;
+            if (h is < 1 or > 4 || v is < 1 or > 4)
+                return null;
+            (maxH, maxV) = (Math.Max(maxH, h), Math.Max(maxV, v));
+        }
+        long samples = 0;
+        for (var i = 0; i < components.Length; i += 3)
+        {
+            int h = components[i + 1] >> 4, v = components[i + 1] & 0x0F;
+            var blocksWide = RoundUp(Ceiling((long)width * h, 8L * maxH), h);
+            var blocksHigh = RoundUp(Ceiling((long)height * v, 8L * maxV), v);
+            samples += blocksWide * blocksHigh * 64;
+        }
+        return samples;
+    }
+
+    private static long Ceiling(long value, long divisor) => (value + divisor - 1) / divisor;
+
+    private static long RoundUp(long value, long multiple) => Ceiling(value, multiple) * multiple;
+
+    // An interlaced PNG keeps every row as libpng hands them over: a palette index in one byte, gray and RGB
+    // with room for the alpha channel that a tRNS chunk adds, and 16-bit samples in two bytes. A PNG whose
+    // header cannot be read gets the most.
+    private static long Png(Stream input, long pixels)
+    {
+        Span<byte> header = stackalloc byte[29];
+        if (input.ReadAtLeast(header, 29, throwOnEndOfStream: false) < 29 || !header[12..16].SequenceEqual("IHDR"u8))
+            return MostBytesPerPixel * pixels;
+        var depth = header[24];
+        var interlace = header[28];
+        int? channels = header[25] switch
+        {
+            0 => 2,
+            2 => 4,
+            3 => 1,
+            4 => 2,
+            6 => 4,
+            _ => null,
+        };
+        if (channels is null || depth is not (1 or 2 or 4 or 8 or 16) || interlace > 1)
+            return MostBytesPerPixel * pixels;
+        return interlace == 0 ? 0 : pixels * channels.Value * (depth == 16 ? 2 : 1);
     }
 
     // In entropy-coded data, 0xFF 0x00 is a data byte and 0xFF 0xD0 to 0xD7 is a restart. Anything else after 0xFF is the next marker.
@@ -108,9 +203,24 @@ internal static class DecodeKind
         }
     }
 
+    // The decoder holds the whole file in memory, plus a full-size plane for any but an opaque lossy image.
+    private static DecodeInfo Webp(Stream input, long pixels, long fileBytes)
+    {
+        var kind = WebpKind(input);
+        var bytesPerPixel = kind switch
+        {
+            null => 0,
+            "lossless WebP" => LosslessBytesPerPixel,
+            // An alpha plane of one byte a pixel, which a lossless alpha plane decodes through four.
+            "transparent WebP" => 1 + LosslessBytesPerPixel,
+            _ => MostBytesPerPixel,
+        };
+        return new(kind, fileBytes + bytesPerPixel * pixels);
+    }
+
     // Streams only for a RIFF whose size matches the file, holding either one VP8 chunk, or a VP8X chunk
     // without the alpha or animation flags, metadata chunks, and one VP8 chunk.
-    private static string? Webp(Stream input)
+    private static string? WebpKind(Stream input)
     {
         Span<byte> header = stackalloc byte[12];
         if (!input.CanSeek || input.ReadAtLeast(header, 12, throwOnEndOfStream: false) < 12

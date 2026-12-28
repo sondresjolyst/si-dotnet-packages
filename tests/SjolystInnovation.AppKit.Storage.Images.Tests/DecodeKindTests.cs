@@ -6,7 +6,13 @@ namespace SjolystInnovation.AppKit.Storage.Images.Tests;
 
 public class DecodeKindTests
 {
-    private static string? Buffered(byte[] file, SKEncodedImageFormat format) => DecodeKind.Buffered(new MemoryStream(file), format);
+    private static string? Buffered(byte[] file, SKEncodedImageFormat format) => Read(file, format).Buffered;
+
+    // Every file here is 800 by 600, as the codec would read from its header.
+    private static DecodeInfo Read(byte[] file, SKEncodedImageFormat format) =>
+        DecodeKind.Read(new MemoryStream(file), format, new SKSizeI(800, 600), file.Length);
+
+    private const long Pixels = 800 * 600;
 
     private static string? Jpeg(byte[] file) => Buffered(file, SKEncodedImageFormat.Jpeg);
 
@@ -164,4 +170,45 @@ public class DecodeKindTests
     [Fact]
     public void A_png_is_held_whole() =>
         Assert.Equal("PNG", Buffered(TestImages.Png(80, 60), SKEncodedImageFormat.Png));
+
+    [Fact]
+    public void A_baseline_jpeg_cut_short_before_its_end_marker_is_nonstandard() =>
+        Assert.Equal("nonstandard JPEG", Jpeg(TestImages.Jpeg(800, 600)[..^2]));
+
+    [Fact]
+    public void A_progressive_jpeg_keeps_two_bytes_for_each_sample_of_each_component()
+    {
+        Assert.Equal(2 * 4 * Pixels, Read(TestImages.ProgressiveJpeg(800, 600, components: 4), SKEncodedImageFormat.Jpeg).WorkingBytes);
+        // At 4:2:0 the chroma components have a quarter of the samples. libjpeg pads the 75 rows of luma blocks to 76.
+        Assert.Equal(2 * 64 * (100 * 76 + 2 * 50 * 38), Read(TestImages.ProgressiveJpeg(800, 600, components: 3, sampling: 0x22), SKEncodedImageFormat.Jpeg).WorkingBytes);
+    }
+
+    [Fact]
+    public void A_baseline_jpeg_keeps_its_application_segments()
+    {
+        var jpeg = TestImages.Jpeg(800, 600);
+        var thumbnail = TestImages.WithThumbnail(jpeg);
+
+        // The file gains the EXIF segment and its two marker bytes.
+        Assert.Equal(thumbnail.Length - jpeg.Length - 2, Read(thumbnail, SKEncodedImageFormat.Jpeg).WorkingBytes - Read(jpeg, SKEncodedImageFormat.Jpeg).WorkingBytes);
+    }
+
+    [Fact]
+    public void An_interlaced_png_keeps_every_row_and_a_plain_one_none()
+    {
+        Assert.Equal(8 * Pixels, Read(TestImages.InterlacedPng16(800, 600), SKEncodedImageFormat.Png).WorkingBytes);
+        Assert.Equal(0, Read(TestImages.GrayPng(800, 600), SKEncodedImageFormat.Png).WorkingBytes);
+    }
+
+    [Fact]
+    public void A_webp_decoder_holds_the_file_and_a_plane_for_any_but_an_opaque_lossy_image()
+    {
+        var lossy = TestImages.Webp(800, 600);
+        var lossless = TestImages.Webp(800, 600, lossless: true);
+        var transparent = TestImages.Webp(800, 600, transparent: true);
+
+        Assert.Equal(lossy.Length, Read(lossy, SKEncodedImageFormat.Webp).WorkingBytes);
+        Assert.Equal(lossless.Length + 4 * Pixels, Read(lossless, SKEncodedImageFormat.Webp).WorkingBytes);
+        Assert.Equal(transparent.Length + 5 * Pixels, Read(transparent, SKEncodedImageFormat.Webp).WorkingBytes);
+    }
 }

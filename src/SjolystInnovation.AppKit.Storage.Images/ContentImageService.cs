@@ -37,18 +37,34 @@ public sealed class AppKitContentImagesOptions
     public int Quality { get; set; } = 80;
 
     /// <summary>
-    /// The longest side in pixels of the bitmap that renditions are made from, which bounds the memory a
-    /// decode takes. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other
-    /// larger image is refused. Defaults to 8000.
+    /// The longest side in pixels of the bitmap that renditions are made from, at most 16383, the WebP limit.
+    /// A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image
+    /// is refused. Defaults to 8000.
     /// </summary>
     public int MaxSourceDimension { get; set; } = 8000;
 
     /// <summary>
     /// The most pixels, width times height, of the bitmap that renditions are made from. A larger baseline
     /// JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused.
-    /// Defaults to 40,000,000.
+    /// Defaults to 40,000,000. This limit counts the bitmap only. <see cref="MaxDecodeBytes"/> bounds the memory.
     /// </summary>
     public long MaxSourcePixels { get; set; } = 40_000_000;
+
+    /// <summary>
+    /// The most memory in bytes that one image may take to decode and convert, as estimated from its header
+    /// before any pixels are decoded. The estimate counts the decoder's own memory, the bitmap, and the WebP
+    /// encoder for the largest rendition. A JPEG or opaque lossy WebP image over it is decoded at a reduced
+    /// size, with narrower renditions. Any other image over it is refused. At most
+    /// <see cref="MaxTotalDecodeBytes"/>. Defaults to 224 MiB.
+    /// </summary>
+    public long MaxDecodeBytes { get; set; } = 224 * 1024 * 1024;
+
+    /// <summary>
+    /// The most estimated memory in bytes of all decodes that run at the same time. A decode waits until its
+    /// estimate fits beside the others, so small images convert side by side and large ones one at a time.
+    /// Defaults to 224 MiB, which leaves room for the app in a 512 MiB container.
+    /// </summary>
+    public long MaxTotalDecodeBytes { get; set; } = 224 * 1024 * 1024;
 
     /// <summary>
     /// The longest side in pixels of an image that is accepted at all, read from its header. A larger image
@@ -63,7 +79,7 @@ public sealed class AppKitContentImagesOptions
     /// </summary>
     public long MaxImagePixels { get; set; } = 250_000_000;
 
-    /// <summary>The most images decoded and encoded at the same time. Defaults to 2.</summary>
+    /// <summary>The most images decoded and encoded at the same time, whatever their memory. Defaults to 2.</summary>
     public int MaxConcurrentDecodes { get; set; } = 2;
 }
 
@@ -116,6 +132,9 @@ public static class AppKitContentImages
     /// <summary>The key of the <see cref="IAppKitFileStore"/> that holds the images and their renditions.</summary>
     public const string StoreName = "content-images";
 
+    // The longest side a WebP image can have.
+    private const int MaxWebpDimension = 16383;
+
     /// <summary>The kinds of upload that SkiaSharp decodes, so each one gets WebP renditions.</summary>
     internal const AppKitFileKinds ContentImageKinds = AppKitFileKinds.Png | AppKitFileKinds.Jpeg | AppKitFileKinds.WebP | AppKitFileKinds.Gif;
 
@@ -143,7 +162,10 @@ public static class AppKitContentImages
 
     /// <summary>
     /// Registers <see cref="IContentImageService"/> on <typeparamref name="TContext"/> and the image store. The
-    /// app fails to start with a blank path, a size limit below 1 byte, or a quality outside 1 to 100.
+    /// app fails to start with a blank path, a size limit below 1 byte, a quality outside 1 to 100, a limit that
+    /// is not positive, a <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> over 16383, or a
+    /// <see cref="AppKitContentImagesOptions.MaxDecodeBytes"/> over
+    /// <see cref="AppKitContentImagesOptions.MaxTotalDecodeBytes"/>.
     /// </summary>
     /// <typeparam name="TContext">Your app's <c>DbContext</c>, which calls <see cref="ContentImagesModelBuilderExtensions.AddAppKitContentImages"/>.</typeparam>
     /// <param name="services">The service collection.</param>
@@ -160,7 +182,10 @@ public static class AppKitContentImages
             .Validate(o => o.Quality is >= 1 and <= 100, "The WebP quality must be from 1 to 100.")
             .Validate(o => o.MaxWidth > 0 && o.MaxSourceDimension > 0 && o.MaxSourcePixels > 0 && o.MaxImageDimension > 0 && o.MaxImagePixels > 0,
                 "MaxWidth, MaxSourceDimension, MaxSourcePixels, MaxImageDimension, and MaxImagePixels must be positive.")
-            .Validate(o => o.MaxConcurrentDecodes > 0, "MaxConcurrentDecodes must be positive.")
+            .Validate(o => o.MaxSourceDimension <= MaxWebpDimension, "MaxSourceDimension must be at most 16383, the WebP limit.")
+            .Validate(o => o.MaxConcurrentDecodes > 0 && o.MaxDecodeBytes > 0 && o.MaxTotalDecodeBytes > 0,
+                "MaxConcurrentDecodes, MaxDecodeBytes, and MaxTotalDecodeBytes must be positive.")
+            .Validate(o => o.MaxDecodeBytes <= o.MaxTotalDecodeBytes, "MaxDecodeBytes must be at most MaxTotalDecodeBytes.")
             .ValidateOnStart();
         services.AddAppKitFileStore(StoreName, _ => { });
         services.AddOptions<AppKitFileStoreOptions>(StoreName)
@@ -447,8 +472,8 @@ internal sealed class ContentImageService<TContext>(
     /// renditions existed. With <paramref name="heal"/> set, the renditions whose files are gone are written
     /// again, and such a rendition is dropped when its width is no longer made. An image that failed to
     /// decode before is not tried again, and a failed rewrite waits <see cref="VariantBackfill.HealRetryAfter"/>.
-    /// The waits for the image's lock and for a decode slot follow <paramref name="cancellationToken"/>. Once
-    /// the slot is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
+    /// The waits for the image's lock and for room to decode follow <paramref name="cancellationToken"/>. Once
+    /// the room is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
     /// request goes away, and it stops when the app stops. The rows are saved without a token, so a save that
     /// went through is never undone by deleting its files.
     /// </summary>
@@ -482,12 +507,13 @@ internal sealed class ContentImageService<TContext>(
                 return existing;
 
             VariantResult result;
-            using (await processor.WaitForDecodeSlotAsync(cancellationToken))
+            var plan = await processor.PlanAsync(storedPath, cancellationToken);
+            using (await processor.WaitForDecodeSlotAsync(plan, cancellationToken))
             {
                 decoding = true;
                 using var timeout = new CancellationTokenSource(backfill.WriteTimeout, backfill.Time);
                 using var work = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, backfill.Stopping);
-                result = await processor.GenerateInSlotAsync(storedPath, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
+                result = await processor.GenerateInSlotAsync(plan, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
             }
             generated.AddRange(result.Variants);
             if (existing.Count == 0)

@@ -113,10 +113,12 @@ internal static class TestImages
     }
 
     /// <summary>
-    /// A grayscale progressive JPEG with only its DC scan, every coefficient zero. It takes about a thirty-second
-    /// of a byte a pixel on disk, while the decoder keeps two bytes a pixel of coefficients.
+    /// A progressive JPEG with only its DC scan, every coefficient zero. With one component it is gray, with
+    /// four the decoder reads CMYK. <paramref name="sampling"/> is the first component's sampling factors, as
+    /// 0x22 for 4:2:0. It takes about a thirty-second of a byte a pixel on disk, while the decoder keeps two
+    /// bytes a pixel of coefficients for each component at full resolution.
     /// </summary>
-    public static byte[] ProgressiveJpeg(int width, int height)
+    public static byte[] ProgressiveJpeg(int width, int height, int components = 1, byte sampling = 0x11)
     {
         var jpeg = new List<byte> { 0xFF, 0xD8 };
         void Segment(byte marker, params byte[] body)
@@ -125,14 +127,127 @@ internal static class TestImages
             jpeg.AddRange(body);
         }
         Segment(0xDB, [0, .. Enumerable.Repeat((byte)1, 64)]);
-        Segment(0xC2, 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 1, 1, 0x11, 0);
+        var frame = new List<byte> { 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, (byte)components };
+        for (var c = 0; c < components; c++)
+            frame.AddRange([(byte)(c + 1), c == 0 ? sampling : (byte)0x11, 0]);
+        Segment(0xC2, [.. frame]);
         // One Huffman code, a single 0 bit, for a DC difference of zero.
         Segment(0xC4, [0, 1, .. new byte[15], 0]);
-        Segment(0xDA, 1, 1, 0, 0, 0, 0);
-        var blocks = (long)((width + 7) / 8) * ((height + 7) / 8);
+        var scan = new List<byte> { (byte)components };
+        for (var c = 0; c < components; c++)
+            scan.AddRange([(byte)(c + 1), 0]);
+        Segment(0xDA, [.. scan, 0, 0, 0]);
+        // An interleaved scan codes every block of a unit, one bit each.
+        int h = sampling >> 4, v = sampling & 0x0F;
+        var units = (long)((width + 8 * h - 1) / (8 * h)) * ((height + 8 * v - 1) / (8 * v));
+        var blocks = components == 1 ? (long)((width + 7) / 8) * ((height + 7) / 8) : units * (h * v + components - 1);
         jpeg.AddRange(new byte[(blocks + 7) / 8]);
         jpeg.AddRange([0xFF, 0xD9]);
         return jpeg.ToArray();
+    }
+
+    /// <summary>
+    /// A black 16-bit RGBA PNG in Adam7 interlace. The decoder keeps every row of it, eight bytes a pixel,
+    /// while it takes about a thousandth of that on disk.
+    /// </summary>
+    public static byte[] InterlacedPng16(int width, int height)
+    {
+        using var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        var header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        (header[8], header[9], header[12]) = (16, 6, 1);
+        WriteChunk(png, "IHDR"u8, header);
+        using var pixels = new MemoryStream();
+        using (var zlib = new ZLibStream(pixels, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            // The seven passes, each a start and a step in x and y. Each row is a filter byte and eight bytes a pixel.
+            (int X, int Y, int Dx, int Dy)[] passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+            foreach (var (x, y, dx, dy) in passes)
+            {
+                int passWidth = (width - x + dx - 1) / dx, passHeight = (height - y + dy - 1) / dy;
+                if (passWidth <= 0 || passHeight <= 0)
+                    continue;
+                var row = new byte[1 + passWidth * 8];
+                for (var r = 0; r < passHeight; r++)
+                    zlib.Write(row);
+            }
+        }
+        WriteChunk(png, "IDAT"u8, pixels.ToArray());
+        WriteChunk(png, "IEND"u8, []);
+        return png.ToArray();
+    }
+
+    /// <summary>
+    /// A GIF of one blue frame that fills its <paramref name="width"/> by <paramref name="height"/> screen. Its
+    /// LZW codes grow to the longest runs the table holds, so it takes about a thousandth of a byte a pixel.
+    /// </summary>
+    public static byte[] FlatGif(int width, int height)
+    {
+        using var gif = new MemoryStream();
+        void Short(int value)
+        {
+            gif.WriteByte((byte)value);
+            gif.WriteByte((byte)(value >> 8));
+        }
+        gif.Write("GIF89a"u8);
+        Short(width);
+        Short(height);
+        // A global table of two colors, blue and red.
+        gif.Write([0xF0, 0, 0, 0, 0, 255, 255, 0, 0]);
+        gif.WriteByte(0x2C);
+        Short(0);
+        Short(0);
+        Short(width);
+        Short(height);
+        gif.Write([0, 2]);
+
+        // With every pixel 0, code 0 is one pixel and code k from 6 up is a run of k - 4.
+        var codes = new List<byte>();
+        int bits = 0, count = 0;
+        void Emit(int code, int size)
+        {
+            bits |= code << count;
+            for (count += size; count >= 8; count -= 8, bits >>= 8)
+                codes.Add((byte)bits);
+        }
+        int size = 3, next = 6, run = 1, code = 0;
+        Emit(4, size);
+        for (var done = 1L; done < (long)width * height; done++)
+        {
+            if (run + 5 < next)
+            {
+                code = run + 5;
+                run++;
+                continue;
+            }
+            Emit(code, size);
+            if (next < 4096)
+            {
+                next++;
+                if (next > (1 << size) && size < 12)
+                    size++;
+            }
+            else
+            {
+                Emit(4, size);
+                (size, next) = (3, 6);
+            }
+            (code, run) = (0, 1);
+        }
+        Emit(code, size);
+        Emit(5, size);
+        if (count > 0)
+            codes.Add((byte)bits);
+        for (var i = 0; i < codes.Count; i += 255)
+        {
+            var length = Math.Min(255, codes.Count - i);
+            gif.WriteByte((byte)length);
+            gif.Write(codes.ToArray(), i, length);
+        }
+        gif.Write([0, 0x3B]);
+        return gif.ToArray();
     }
 
     /// <summary>Encodes the marked image as WebP, lossless or lossy.</summary>

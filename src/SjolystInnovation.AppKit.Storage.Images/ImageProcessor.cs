@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,6 +25,29 @@ internal sealed record VariantResult(IReadOnlyList<GeneratedVariant> Variants, b
 /// <param name="Undecodable">True when no codec can read the file. False after an error such as a failed read.</param>
 internal sealed record ProbeResult((int Width, int Height)? Dimensions, bool Undecodable);
 
+/// <summary>
+/// How <see cref="ImageProcessor"/> decodes a stored original, read from its header before any pixels are
+/// decoded. A plan that does not decode holds a refusal, or none after a passing error.
+/// </summary>
+/// <param name="StoredPath">The stored path of the original.</param>
+/// <param name="FullSize">The size in the header.</param>
+/// <param name="Size">The size the bitmap is decoded at.</param>
+/// <param name="Origin">The EXIF orientation.</param>
+/// <param name="Cost">The estimated memory in bytes that the decode and the renditions take.</param>
+/// <param name="Refusal">Why the original is not decoded, worded for the person who uploads it.</param>
+/// <param name="Decodes">True when the original is decoded.</param>
+internal sealed record DecodePlan(string StoredPath, SKSizeI FullSize, SKSizeI Size, SKEncodedOrigin Origin, long Cost, string? Refusal, bool Decodes)
+{
+    public static DecodePlan Ready(string storedPath, SKSizeI fullSize, SKSizeI size, SKEncodedOrigin origin, long cost) =>
+        new(storedPath, fullSize, size, origin, cost, null, Decodes: true);
+
+    public static DecodePlan Refused(string storedPath, string refusal) =>
+        new(storedPath, default, default, default, 0, refusal, Decodes: false);
+
+    public static DecodePlan Failure(string storedPath) =>
+        new(storedPath, default, default, default, 0, null, Decodes: false);
+}
+
 /// <summary>Reads image dimensions and writes resized WebP renditions with SkiaSharp.</summary>
 internal sealed partial class ImageProcessor(
     IOptions<AppKitContentImagesOptions> options,
@@ -36,23 +60,37 @@ internal sealed partial class ImageProcessor(
     /// <summary>The refusal for an image whose renditions failed for a passing reason.</summary>
     internal const string NotConverted = "The image could not be converted to WebP.";
 
+    private const long MB = 1024 * 1024;
+    // Measured on top of every decode on Linux and Windows: codec state, small buffers, and what the native
+    // allocator keeps between decodes.
+    private const long DecodeOverhead = 32 * MB;
+    // Measured row buffers of the decoders, per column of the image as stored.
+    private const long RowBytesPerColumn = 256;
+    private const int BytesPerPixel = 4;
+
     private readonly AppKitContentImagesOptions _options = options.Value;
-    // A decode can take hundreds of megabytes, so only a few run at once.
-    private readonly SemaphoreSlim _decodes = new(options.Value.MaxConcurrentDecodes, options.Value.MaxConcurrentDecodes);
+    private readonly DecodeBudget _budget = new(options.Value.MaxTotalDecodeBytes, options.Value.MaxConcurrentDecodes);
+    // As many threads as decodes may run, so an admitted decode never waits for one.
+    private readonly RenderThreads _threads = new(options.Value.MaxConcurrentDecodes);
+    // Reading a header holds a WebP file in memory and scans a JPEG to its end, so only a few run at once.
+    private readonly SemaphoreSlim _plans = new(2 * options.Value.MaxConcurrentDecodes);
     private int _decodeAttempts;
     private int _probeAttempts;
-    private int _decodeWaiters;
 
-    /// <summary>The number of requests waiting for a decode slot.</summary>
-    internal int DecodeWaiters => Volatile.Read(ref _decodeWaiters);
+    /// <summary>The number of requests waiting for room to decode.</summary>
+    internal int DecodeWaiters => _budget.Waiting;
 
-    /// <summary>The number of times <see cref="GenerateWebpVariantsAsync"/> opened a file to decode it.</summary>
+    /// <summary>The number of times <see cref="GenerateInSlotAsync"/> ran for a file.</summary>
     internal int DecodeAttempts => Volatile.Read(ref _decodeAttempts);
 
     /// <summary>The number of times <see cref="ProbeAsync"/> opened a file.</summary>
     internal int ProbeAttempts => Volatile.Read(ref _probeAttempts);
 
-    public void Dispose() => _decodes.Dispose();
+    public void Dispose()
+    {
+        _threads.Dispose();
+        _plans.Dispose();
+    }
 
     /// <summary>
     /// Reads a stored image's dimensions as displayed, and tells an undecodable file from a passing error. A
@@ -94,155 +132,318 @@ internal sealed partial class ImageProcessor(
     /// <exception cref="OperationCanceledException">When <paramref name="cancellationToken"/> is canceled. No renditions stay behind.</exception>
     public async Task<VariantResult> GenerateWebpVariantsAsync(string storedPath, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
     {
-        using var _ = await WaitForDecodeSlotAsync(cancellationToken);
-        return await GenerateInSlotAsync(storedPath, cancellationToken, only);
-    }
-
-    /// <summary>Waits for one of the <see cref="AppKitContentImagesOptions.MaxConcurrentDecodes"/> decode slots. Dispose the result to free it.</summary>
-    internal async Task<IDisposable> WaitForDecodeSlotAsync(CancellationToken cancellationToken)
-    {
-        Interlocked.Increment(ref _decodeWaiters);
-        try
-        {
-            await _decodes.WaitAsync(cancellationToken);
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _decodeWaiters);
-        }
-        return new Slot(_decodes);
-    }
-
-    /// <summary>Does the work of <see cref="GenerateWebpVariantsAsync"/> in a slot from <see cref="WaitForDecodeSlotAsync"/>.</summary>
-    internal async Task<VariantResult> GenerateInSlotAsync(string storedPath, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
-    {
-        try
-        {
-            Interlocked.Increment(ref _decodeAttempts);
-            var (original, refusal) = await DecodeAsync(storedPath, cancellationToken);
-            if (original is null)
-                return new VariantResult([], Undecodable: true, [], refusal);
-            using var _ = original;
-            var widths = Widths(original.Width);
-            return new VariantResult(await EncodeWidthsAsync(original, widths.Where(w => only is null || only.Contains(w)), cancellationToken), Undecodable: false, widths);
-        }
-#pragma warning disable CA1031 // The result reports the failure. An upload is then refused, and a backfill tries again later.
-        catch (Exception ex) when (ex is not OperationCanceledException)
-#pragma warning restore CA1031
-        {
-            LogGenerateFailed(ex, storedPath);
-            return new VariantResult([], Undecodable: false, []);
-        }
-    }
-
-    private sealed class Slot(SemaphoreSlim semaphore) : IDisposable
-    {
-        private int _released;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _released, 1) == 0)
-                semaphore.Release();
-        }
+        var plan = await PlanAsync(storedPath, cancellationToken);
+        using var _ = await WaitForDecodeSlotAsync(plan, cancellationToken);
+        return await GenerateInSlotAsync(plan, cancellationToken, only);
     }
 
     /// <summary>
-    /// Decodes a stored original, oriented as displayed. The size comes from the header before any pixels
-    /// are decoded, and an image over <see cref="AppKitContentImagesOptions.MaxImageDimension"/> or
+    /// Reads from a stored original's header the size it decodes at and the memory its decode is estimated
+    /// to take, before any pixels are decoded. An image over
+    /// <see cref="AppKitContentImagesOptions.MaxImageDimension"/> or
     /// <see cref="AppKitContentImagesOptions.MaxImagePixels"/> is refused outright. An image whose decoder
     /// holds it whole in memory, as <see cref="DecodeKind"/> reads from its bytes, is refused when its full
     /// size is over <see cref="AppKitContentImagesOptions.MaxSourceDimension"/> or
     /// <see cref="AppKitContentImagesOptions.MaxSourcePixels"/>. A codec that can scale decodes at the
     /// smallest power-of-two reduction whose displayed width is still at least
-    /// <see cref="AppKitContentImagesOptions.MaxWidth"/>, and smaller still when that bitmap is over those
-    /// limits. No bitmap over those limits is allocated.
+    /// <see cref="AppKitContentImagesOptions.MaxWidth"/>. When that bitmap is over those limits, or its
+    /// estimate over <see cref="AppKitContentImagesOptions.MaxDecodeBytes"/>, the decode takes the largest
+    /// size that fits: a JPEG at one of the scales 1/8 to 7/8, and a WebP at any size. An image that fits
+    /// at no size is refused.
     /// </summary>
-    /// <returns>The bitmap, or <c>null</c> with the refusal when the file cannot be decoded or is over a size limit.</returns>
-    private async Task<(SKBitmap? Bitmap, string? Refusal)> DecodeAsync(string storedPath, CancellationToken cancellationToken)
+    /// <returns>The plan. It holds a refusal when the file cannot be decoded or is over a limit, and decodes nothing after a passing error.</returns>
+    internal async Task<DecodePlan> PlanAsync(string storedPath, CancellationToken cancellationToken)
     {
-        await using var input = await store.OpenReadAsync(storedPath, cancellationToken);
-        using var codec = SKCodec.Create(input);
-        if (codec is null)
+        await _plans.WaitAsync(cancellationToken);
+        try
         {
-            LogUndecodable(storedPath);
-            return (null, Unreadable);
+            return await ReadPlanAsync(storedPath, cancellationToken);
         }
+        finally
+        {
+            _plans.Release();
+        }
+    }
 
-        var info = codec.Info;
-        if (info.Width <= 0 || info.Height <= 0)
-            return (null, Unreadable);
-        if (info.Width > _options.MaxImageDimension || info.Height > _options.MaxImageDimension)
+    private async Task<DecodePlan> ReadPlanAsync(string storedPath, CancellationToken cancellationToken)
+    {
+        try
         {
-            LogTooLarge(storedPath, info.Width, info.Height);
-            return (null, string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxImageDimension} pixel limit per side."));
-        }
-        if ((long)info.Width * info.Height > _options.MaxImagePixels)
-        {
-            LogTooLarge(storedPath, info.Width, info.Height);
-            return (null, $"The image exceeds the {DescribePixels(_options.MaxImagePixels)} limit.");
-        }
-        // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
-        string? buffered;
-        await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
-            buffered = DecodeKind.Buffered(raw, codec.EncodedFormat);
-        if (buffered is not null && !FitsBitmap(info.Size))
-        {
-            LogTooLarge(storedPath, info.Width, info.Height);
-            return (null, OverBitmapLimits(info.Size, buffered));
-        }
+            await using var input = await store.OpenReadAsync(storedPath, cancellationToken);
+            using var codec = SKCodec.Create(input);
+            if (codec is null)
+            {
+                LogUndecodable(storedPath);
+                return DecodePlan.Refused(storedPath, Unreadable);
+            }
 
-        // The renditions are as wide as the image is displayed, so a quarter turn measures the stored height.
-        var quarterTurn = IsQuarterTurn(codec.EncodedOrigin);
-        int DisplayWidth(SKSizeI size) => quarterTurn ? size.Height : size.Width;
-        var displayWidth = DisplayWidth(info.Size);
-        var targetWidth = Math.Min(displayWidth, _options.MaxWidth);
-        var sample = 1;
-        while (displayWidth / (sample * 2) >= targetWidth)
-            sample *= 2;
-        // The codec rounds the scale to one it supports and answers the full size when it supports none.
-        var size = sample == 1 ? info.Size : codec.GetScaledDimensions(1f / sample);
-        if (DisplayWidth(size) < targetWidth)
-            size = info.Size;
-        // A bitmap over the limits is decoded smaller, as far as the codec scales.
-        while (!FitsBitmap(size))
-        {
-            sample *= 2;
-            var smaller = codec.GetScaledDimensions(1f / sample);
-            if (smaller.Width >= size.Width && smaller.Height >= size.Height)
-                break;
-            size = smaller;
-        }
-        if (!FitsBitmap(size))
-        {
-            LogTooLarge(storedPath, info.Width, info.Height);
-            return (null, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
-        }
+            var info = codec.Info;
+            if (info.Width <= 0 || info.Height <= 0)
+                return DecodePlan.Refused(storedPath, Unreadable);
+            if (info.Width > _options.MaxImageDimension || info.Height > _options.MaxImageDimension)
+            {
+                LogTooLarge(storedPath, info.Width, info.Height);
+                return DecodePlan.Refused(storedPath, string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxImageDimension} pixel limit per side. {MakeSmaller}"));
+            }
+            if ((long)info.Width * info.Height > _options.MaxImagePixels)
+            {
+                LogTooLarge(storedPath, info.Width, info.Height);
+                return DecodePlan.Refused(storedPath, $"The image exceeds the {DescribePixels(_options.MaxImagePixels)} limit. {MakeSmaller}");
+            }
+            DecodeInfo kind;
+            await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
+                kind = DecodeKind.Read(raw, codec.EncodedFormat, info.Size, raw.CanSeek ? raw.Length : _options.MaxImageBytes);
+            // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
+            if (kind.Buffered is not null && !FitsBitmap(info.Size))
+            {
+                LogTooLarge(storedPath, info.Width, info.Height);
+                return DecodePlan.Refused(storedPath, OverBitmapLimits(info.Size, kind.Buffered));
+            }
 
-        var decodeInfo = new SKImageInfo(size.Width, size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
-        var decoded = SKBitmap.Decode(codec, decodeInfo);
-        if (decoded is null && size != info.Size && FitsBitmap(info.Size))
-            decoded = SKBitmap.Decode(codec, decodeInfo.WithSize(info.Width, info.Height));
+            var origin = codec.EncodedOrigin;
+            var quarterTurn = IsQuarterTurn(origin);
+            int DisplayWidth(SKSizeI size) => quarterTurn ? size.Height : size.Width;
+            long Cost(SKSizeI size) => EstimateBytes(size, info.Width, origin, kind);
+            bool Fits(SKSizeI size) => FitsBitmap(size) && Cost(size) <= _options.MaxDecodeBytes;
+
+            // The renditions are as wide as the image is displayed, so a quarter turn measures the stored height.
+            var displayWidth = DisplayWidth(info.Size);
+            var targetWidth = Math.Min(displayWidth, _options.MaxWidth);
+            var sample = 1;
+            while (displayWidth / (sample * 2) >= targetWidth)
+                sample *= 2;
+            // The codec rounds the scale to one it supports and answers the full size when it supports none.
+            var preferred = sample == 1 ? info.Size : codec.GetScaledDimensions(1f / sample);
+            if (DisplayWidth(preferred) < targetWidth)
+                preferred = info.Size;
+            SKSizeI? chosen = Fits(preferred) ? preferred : Smaller(codec, preferred).Cast<SKSizeI?>().FirstOrDefault(s => Fits(s!.Value));
+            if (chosen is not { } size)
+            {
+                var smallest = Smaller(codec, preferred).Append(preferred).Aggregate((a, b) => (long)a.Width * a.Height <= (long)b.Width * b.Height ? a : b);
+                LogTooLarge(storedPath, info.Width, info.Height);
+                if (!FitsBitmap(smallest))
+                    return DecodePlan.Refused(storedPath, OverBitmapLimits(info.Size, FormatName(codec.EncodedFormat)));
+                LogOverBudget(storedPath, Cost(smallest), _options.MaxDecodeBytes);
+                return DecodePlan.Refused(storedPath, kind.Buffered is null
+                    ? $"The image is too large to convert. {MakeSmaller}"
+                    : $"The image is too large to convert as a {kind.Buffered} file. {SaveAsJpeg}");
+            }
+            return DecodePlan.Ready(storedPath, info.Size, size, origin, Cost(size));
+        }
+#pragma warning disable CA1031 // The plan reports the failure. An upload is then refused, and a backfill tries again later.
+        catch (Exception ex) when (ex is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            LogGenerateFailed(ex, storedPath);
+            return DecodePlan.Failure(storedPath);
+        }
+    }
+
+    // The sizes below the preferred one that the codec decodes at, largest first: the JPEG scales of 1/8 to
+    // 7/8, and for WebP each width down to 1 at the height that keeps the aspect ratio. Other codecs decode
+    // at their full size only.
+    private static IEnumerable<SKSizeI> Smaller(SKCodec codec, SKSizeI preferred)
+    {
+        var full = codec.Info.Size;
+        var sizes = codec.EncodedFormat switch
+        {
+            SKEncodedImageFormat.Jpeg => Enumerable.Range(1, 8).Reverse().Select(n => codec.GetScaledDimensions(n / 8f)),
+            SKEncodedImageFormat.Webp => Enumerable.Range(1, preferred.Width - 1).Reverse().Select(w => codec.GetScaledDimensions((float)w / full.Width)),
+            _ => [],
+        };
+        return sizes.Where(s => s.Width < preferred.Width && s.Height <= preferred.Height).Distinct();
+    }
+
+    /// <summary>
+    /// Estimates the memory in bytes that decoding an image at <paramref name="size"/> and writing its
+    /// renditions takes at most: the bitmap, plus whichever is larger of the decoder's own memory and the
+    /// largest rendition being encoded with the encoded renditions kept so far, plus the bits that track an
+    /// orientation in place, row buffers, and a fixed overhead. The decoder is gone before the first rendition
+    /// is encoded.
+    /// </summary>
+    internal long EstimateBytes(SKSizeI size, int storedWidth, SKEncodedOrigin origin, DecodeInfo kind)
+    {
+        var pixels = (long)size.Width * size.Height;
+        var quarterTurn = IsQuarterTurn(origin);
+        var (displayWidth, displayHeight) = quarterTurn ? (size.Height, size.Width) : (size.Width, size.Height);
+        var (encoderBytes, outputBytes) = EncoderBytesPerPixel(_options.Quality);
+        long encoding = 0, outputs = 0;
+        foreach (var width in Widths(displayWidth))
+        {
+            long rendition = (long)width * RenditionHeight(displayHeight, displayWidth, width);
+            // The widest rendition at the displayed width encodes the bitmap itself. Each other one is a resized copy.
+            var copy = width == displayWidth ? 0 : BytesPerPixel * rendition;
+            encoding = Math.Max(encoding, copy + encoderBytes * rendition);
+            // The encoded renditions are kept until the last one is encoded.
+            outputs += outputBytes * rendition;
+        }
+        encoding += outputs;
+        var orientation = quarterTurn ? (pixels + 7) / 8 : 0;
+        return DecodeOverhead + RowBytesPerColumn * storedWidth + BytesPerPixel * pixels + Math.Max(kind.WorkingBytes, encoding + orientation);
+    }
+
+    // The WebP encoder's memory a pixel, and the encoded file's, both measured with noise, which takes the
+    // most. They grow with the quality.
+    private static (long Encoder, long Output) EncoderBytesPerPixel(int quality) => quality switch
+    {
+        <= 50 => (14, 1),
+        <= 80 => (18, 1),
+        <= 90 => (21, 1),
+        _ => (25, 3),
+    };
+
+    private static int RenditionHeight(int displayHeight, int displayWidth, int width) =>
+        Math.Max(1, (int)Math.Round((double)displayHeight * width / displayWidth));
+
+    /// <summary>
+    /// Waits for room to run the decode of <paramref name="plan"/>. A plan that decodes nothing does not
+    /// wait. Dispose the result to free the room.
+    /// </summary>
+    internal Task<IDisposable> WaitForDecodeSlotAsync(DecodePlan plan, CancellationToken cancellationToken) =>
+        plan.Decodes ? WaitForDecodeSlotAsync(plan.Cost, cancellationToken) : Task.FromResult<IDisposable>(NoRoom.Instance);
+
+    /// <summary>
+    /// Waits until <paramref name="bytes"/> fit in <see cref="AppKitContentImagesOptions.MaxTotalDecodeBytes"/>
+    /// beside the decodes that run, and fewer than <see cref="AppKitContentImagesOptions.MaxConcurrentDecodes"/>
+    /// run. Dispose the result to free the room.
+    /// </summary>
+    internal async Task<IDisposable> WaitForDecodeSlotAsync(long bytes, CancellationToken cancellationToken) =>
+        await _budget.WaitAsync(bytes, cancellationToken);
+
+    /// <summary>Does the work of <see cref="GenerateWebpVariantsAsync"/> in room from <see cref="WaitForDecodeSlotAsync(DecodePlan, CancellationToken)"/>.</summary>
+    internal async Task<VariantResult> GenerateInSlotAsync(DecodePlan plan, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
+    {
+        try
+        {
+            Interlocked.Increment(ref _decodeAttempts);
+            if (!plan.Decodes)
+                return new VariantResult([], Undecodable: plan.Refusal is not null, [], plan.Refusal);
+            Rendered rendered;
+            await using (var input = await store.OpenReadAsync(plan.StoredPath, cancellationToken))
+                rendered = await _threads.RunAsync(() => Render(input, plan, only, cancellationToken));
+            if (rendered.Refusal is not null)
+                return new VariantResult([], Undecodable: true, [], rendered.Refusal);
+            return new VariantResult(await SaveAsync(rendered.Encoded, cancellationToken), Undecodable: false, rendered.Widths);
+        }
+#pragma warning disable CA1031 // The result reports the failure. An upload is then refused, and a backfill tries again later.
+        catch (Exception ex) when (ex is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            LogGenerateFailed(ex, plan.StoredPath);
+            return new VariantResult([], Undecodable: false, []);
+        }
+    }
+
+    private sealed class NoRoom : IDisposable
+    {
+        public static readonly NoRoom Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>The renditions encoded from an original, or the refusal when it could not be decoded.</summary>
+    private sealed record Rendered(IReadOnlyList<int> Widths, List<(int Width, SKData Data)> Encoded, string? Refusal = null);
+
+    /// <summary>
+    /// Decodes an original at the size its plan chose, orients it as displayed, and encodes each rendition,
+    /// smallest first. It runs on one of the render threads from start to end, so the native memory that the
+    /// decoder and the encoder free stays with that thread, where the next rendition and the next decode take
+    /// it again. The decoder is closed before the bitmap is oriented in place.
+    /// </summary>
+    private Rendered Render(Stream input, DecodePlan plan, IReadOnlyCollection<int>? only, CancellationToken cancellationToken)
+    {
+        SKBitmap? decoded;
+        SKEncodedOrigin origin;
+        using (var codec = SKCodec.Create(input))
+        {
+            if (codec is null)
+            {
+                LogUndecodable(plan.StoredPath);
+                return new Rendered([], [], Unreadable);
+            }
+            // The plan's estimate holds only for the file it read.
+            if (codec.Info.Size != plan.FullSize || codec.EncodedOrigin != plan.Origin)
+                throw new InvalidOperationException("The image changed after its decode was planned.");
+            origin = codec.EncodedOrigin;
+            decoded = SKBitmap.Decode(codec, new SKImageInfo(plan.Size.Width, plan.Size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul));
+        }
         if (decoded is null)
         {
-            LogUndecodable(storedPath);
-            return (null, Unreadable);
+            LogUndecodable(plan.StoredPath);
+            return new Rendered([], [], Unreadable);
         }
 
+        // The decoder's memory goes back before the encoder takes its own.
+        Trim();
         // SKBitmap.Decode ignores the EXIF orientation, so it is applied here.
-        var oriented = Orient(decoded, codec.EncodedOrigin);
-        if (!ReferenceEquals(oriented, decoded))
+        SKBitmap oriented;
+        try
+        {
+            oriented = Orient(decoded, origin);
+        }
+        catch
+        {
             decoded.Dispose();
-        return (oriented, null);
+            throw;
+        }
+        using var original = oriented;
+        // An immutable bitmap shares its pixels with the images drawn and encoded from it instead of copying them.
+        original.SetImmutable();
+        var widths = Widths(original.Width);
+        var encoded = new List<(int Width, SKData Data)>();
+        try
+        {
+            foreach (var width in widths.Where(w => only is null || only.Contains(w)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var target = width == original.Width
+                    ? original
+                    : original.Resize(new SKImageInfo(width, RenditionHeight(original.Height, original.Width, width)), new SKSamplingOptions(SKCubicResampler.Mitchell));
+                if (target is null)
+                    continue;
+                try
+                {
+                    target.SetImmutable();
+                    using var image = SKImage.FromBitmap(target);
+                    if (image.Encode(SKEncodedImageFormat.Webp, _options.Quality) is { } data)
+                        encoded.Add((width, data));
+                }
+                finally
+                {
+                    if (!ReferenceEquals(target, original))
+                        target.Dispose();
+                    Trim();
+                }
+            }
+        }
+        catch
+        {
+            foreach (var (_, data) in encoded)
+                data.Dispose();
+            throw;
+        }
+        return new Rendered(widths, encoded);
+    }
+
+    private void Trim()
+    {
+        if (NativeHeap.Trim() is { } reason)
+            LogTrimUnavailable(reason);
     }
 
     private bool FitsBitmap(SKSizeI size) =>
         size.Width <= _options.MaxSourceDimension && size.Height <= _options.MaxSourceDimension
         && (long)size.Width * size.Height <= _options.MaxSourcePixels;
 
+    private const string MakeSmaller = "Make it smaller and try again.";
+    private const string SaveAsJpeg = "Save it as a standard JPEG, or make it smaller, and try again.";
+
     private string OverBitmapLimits(SKSizeI size, string encoding) =>
         (long)size.Width * size.Height > _options.MaxSourcePixels
-            ? $"The image exceeds the {DescribePixels(_options.MaxSourcePixels)} limit for {encoding} files."
-            : string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxSourceDimension} pixel limit per side for {encoding} files.");
+            ? $"The image exceeds the {DescribePixels(_options.MaxSourcePixels)} limit for {encoding} files. {SaveAsJpeg}"
+            : string.Create(CultureInfo.InvariantCulture, $"The image exceeds the {_options.MaxSourceDimension} pixel limit per side for {encoding} files. {SaveAsJpeg}");
 
     private static string DescribePixels(long pixels) =>
         pixels % 1_000_000 == 0
@@ -270,27 +471,18 @@ internal sealed partial class ImageProcessor(
             .ToList();
     }
 
-    private async Task<IReadOnlyList<GeneratedVariant>> EncodeWidthsAsync(SKBitmap original, IEnumerable<int> widths, CancellationToken cancellationToken)
+    // Saves the encoded renditions and frees each one's memory.
+    private async Task<IReadOnlyList<GeneratedVariant>> SaveAsync(List<(int Width, SKData Data)> encoded, CancellationToken cancellationToken)
     {
         var results = new List<GeneratedVariant>();
         try
         {
-            foreach (var width in widths)
+            foreach (var (width, data) in encoded)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var height = Math.Max(1, (int)Math.Round((double)original.Height * width / original.Width));
-                var target = width == original.Width
-                    ? original
-                    : original.Resize(new SKImageInfo(width, height), new SKSamplingOptions(SKCubicResampler.Mitchell));
-                if (target is null)
-                    continue;
                 try
                 {
-                    using var image = SKImage.FromBitmap(target);
-                    using var data = image.Encode(SKEncodedImageFormat.Webp, _options.Quality);
-                    if (data is null)
-                        continue;
-                    await using var stream = new MemoryStream(data.ToArray(), writable: false);
+                    await using var stream = data.AsStream();
                     var stored = await store.SaveAsync(stream, $"{width}.webp", cancellationToken);
                     results.Add(new GeneratedVariant(width, stored.StoredPath, stored.SizeBytes));
                 }
@@ -298,11 +490,6 @@ internal sealed partial class ImageProcessor(
                 {
                     // A rendition larger than the upload limit is skipped. The other widths still serve.
                     LogVariantRefused(width, ex.Message);
-                }
-                finally
-                {
-                    if (!ReferenceEquals(target, original))
-                        target.Dispose();
                 }
             }
         }
@@ -313,6 +500,11 @@ internal sealed partial class ImageProcessor(
                 await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
             throw;
         }
+        finally
+        {
+            foreach (var (_, data) in encoded)
+                data.Dispose();
+        }
 
         LogGenerated(results.Count);
         return results;
@@ -322,35 +514,105 @@ internal sealed partial class ImageProcessor(
         origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
 
     /// <summary>
-    /// Draws a bitmap as an EXIF orientation says it is displayed, for all eight orientations with one
-    /// matrix. Returns the bitmap itself for <see cref="SKEncodedOrigin.TopLeft"/>.
+    /// Moves a bitmap's pixels to where an EXIF orientation displays them, in its own memory. Returns the
+    /// bitmap itself, or for a quarter turn a bitmap with the sides swapped over the same pixels, which owns
+    /// <paramref name="bitmap"/> and disposes it. Dispose only the result.
     /// </summary>
     internal static SKBitmap Orient(SKBitmap bitmap, SKEncodedOrigin origin)
     {
-        float w = bitmap.Width, h = bitmap.Height;
-        // Each matrix maps a stored pixel (x, y) to where it is displayed: x' = a*x + b*y + c, y' = d*x + e*y + f.
-        SKMatrix? matrix = origin switch
-        {
-            SKEncodedOrigin.TopRight => new SKMatrix(-1, 0, w, 0, 1, 0, 0, 0, 1),
-            SKEncodedOrigin.BottomRight => new SKMatrix(-1, 0, w, 0, -1, h, 0, 0, 1),
-            SKEncodedOrigin.BottomLeft => new SKMatrix(1, 0, 0, 0, -1, h, 0, 0, 1),
-            SKEncodedOrigin.LeftTop => new SKMatrix(0, 1, 0, 1, 0, 0, 0, 0, 1),
-            SKEncodedOrigin.RightTop => new SKMatrix(0, -1, h, 1, 0, 0, 0, 0, 1),
-            SKEncodedOrigin.RightBottom => new SKMatrix(0, -1, h, -1, 0, w, 0, 0, 1),
-            SKEncodedOrigin.LeftBottom => new SKMatrix(0, 1, 0, -1, 0, w, 0, 0, 1),
-            _ => null,
-        };
-        if (matrix is null)
+        if (origin is SKEncodedOrigin.TopLeft || (int)origin is < 1 or > 8)
             return bitmap;
+        if (bitmap.BytesPerPixel != BytesPerPixel || bitmap.RowBytes != bitmap.Width * BytesPerPixel)
+            throw new ArgumentException("Only a bitmap of four bytes a pixel without row padding is oriented in place.", nameof(bitmap));
+        int width = bitmap.Width, height = bitmap.Height;
+        var pixels = MemoryMarshal.Cast<byte, uint>(bitmap.GetPixelSpan());
+        if (!IsQuarterTurn(origin))
+        {
+            switch (origin)
+            {
+                case SKEncodedOrigin.TopRight:
+                    FlipRows(pixels, width);
+                    break;
+                case SKEncodedOrigin.BottomRight:
+                    pixels.Reverse();
+                    break;
+                default:
+                    FlipColumns(pixels, width);
+                    break;
+            }
+            return bitmap;
+        }
 
-        var oriented = IsQuarterTurn(origin)
-            ? new SKBitmap(bitmap.Height, bitmap.Width, bitmap.ColorType, bitmap.AlphaType)
-            : new SKBitmap(bitmap.Width, bitmap.Height, bitmap.ColorType, bitmap.AlphaType);
-        using var canvas = new SKCanvas(oriented);
-        using var source = SKImage.FromBitmap(bitmap);
-        canvas.SetMatrix(matrix.Value);
-        canvas.DrawImage(source, 0, 0, SKSamplingOptions.Default);
-        return oriented;
+        // A transpose is the turn that LeftTop names. The other quarter turns add a flip of the result.
+        Transpose(pixels, width, height);
+        switch (origin)
+        {
+            case SKEncodedOrigin.RightTop:
+                FlipRows(pixels, height);
+                break;
+            case SKEncodedOrigin.RightBottom:
+                pixels.Reverse();
+                break;
+            case SKEncodedOrigin.LeftBottom:
+                FlipColumns(pixels, height);
+                break;
+        }
+        var turned = new SKBitmap();
+        var info = bitmap.Info.WithSize(height, width);
+        if (!turned.InstallPixels(info, bitmap.GetPixels(), info.RowBytes, (_, context) => ((SKBitmap)context!).Dispose(), bitmap))
+        {
+            turned.Dispose();
+            throw new InvalidOperationException("The turned bitmap could not take the pixels.");
+        }
+        return turned;
+    }
+
+    // Mirrors each row, for a bitmap of the given width.
+    private static void FlipRows(Span<uint> pixels, int width)
+    {
+        for (var row = 0; row < pixels.Length; row += width)
+            pixels.Slice(row, width).Reverse();
+    }
+
+    // Swaps the rows top for bottom, for a bitmap of the given width.
+    private static void FlipColumns(Span<uint> pixels, int width)
+    {
+        var rows = pixels.Length / width;
+        var spare = new uint[width];
+        for (int top = 0, bottom = rows - 1; top < bottom; top++, bottom--)
+        {
+            var a = pixels.Slice(top * width, width);
+            var b = pixels.Slice(bottom * width, width);
+            a.CopyTo(spare);
+            b.CopyTo(a);
+            spare.CopyTo(b);
+        }
+    }
+
+    // Transposes a width by height bitmap into a height by width one in its own memory. Each pixel moves along
+    // its cycle of the permutation, and one bit a pixel marks the ones already moved.
+    private static void Transpose(Span<uint> pixels, int width, int height)
+    {
+        var last = (long)pixels.Length - 1;
+        if (last < 2)
+            return;
+        var moved = new ulong[(pixels.Length + 63) / 64];
+        for (long start = 1; start < last; start++)
+        {
+            if ((moved[start >> 6] & (1UL << (int)(start & 63))) != 0)
+                continue;
+            // The pixel at row r and column c, index r * width + c, goes to index c * height + r.
+            var carried = pixels[(int)start];
+            var index = start;
+            do
+            {
+                var next = index * height % last;
+                (pixels[(int)next], carried) = (carried, pixels[(int)next]);
+                moved[next >> 6] |= 1UL << (int)(next & 63);
+                index = next;
+            }
+            while (index != start);
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not read the dimensions of {StoredPath}")]
@@ -361,6 +623,12 @@ internal sealed partial class ImageProcessor(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} ({Width}x{Height}) is over the size limits, so it gets no WebP renditions")]
     private partial void LogTooLarge(string storedPath, int width, int height);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Image {StoredPath} needs an estimated {Bytes} bytes to convert, over the {Limit} byte limit")]
+    private partial void LogOverBudget(string storedPath, long bytes, long limit);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Freed native image memory stays with the process, because malloc_trim is unavailable: {Reason}")]
+    private partial void LogTrimUnavailable(string reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed writing WebP renditions for {StoredPath}")]
     private partial void LogGenerateFailed(Exception ex, string storedPath);

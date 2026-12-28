@@ -93,15 +93,19 @@ the default list instead of adding to it.
 | `Widths` | 384, 640, 768, 1024, 1366, 1600 | The rendition widths below the image's own width. |
 | `MaxWidth` | 2000 | The widest rendition. A wider image gets one at this width as its largest. |
 | `Quality` | 80 | The WebP quality from 1 to 100. |
-| `MaxSourceDimension` | 8000 | The longest side of the bitmap that renditions are made from. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. |
-| `MaxSourcePixels` | 40,000,000 | The most pixels of the bitmap that renditions are made from. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. |
+| `MaxSourceDimension` | 8000 | The longest side of the bitmap that renditions are made from, at most 16383. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. |
+| `MaxSourcePixels` | 40,000,000 | The most pixels of the bitmap that renditions are made from. A larger baseline JPEG or opaque lossy WebP image is decoded at a reduced size. Any other larger image is refused. It counts the bitmap only, not the memory a decode takes. |
+| `MaxDecodeBytes` | 224 MiB | The most memory one image may take to decode and convert, as estimated from its header. A larger JPEG or opaque lossy WebP image is decoded at a reduced size, with narrower renditions. Any other larger image is refused. |
+| `MaxTotalDecodeBytes` | 224 MiB | The most estimated memory of all decodes at the same time. A decode waits until it fits beside the others. |
 | `MaxImageDimension` | 32768 | The longest side of an image that is accepted at all. A larger image is refused before it is decoded. |
 | `MaxImagePixels` | 250,000,000 | The most pixels of an image that is accepted at all, above the 200 megapixels of the largest phone cameras. A larger image is refused before it is decoded. |
-| `MaxConcurrentDecodes` | 2 | The most images decoded and encoded at the same time, which bounds the memory they take. |
+| `MaxConcurrentDecodes` | 2 | The most images decoded and encoded at the same time, whatever their memory. |
 
 The app fails to start with a blank `ImagesPath`, a `MaxImageBytes` below 1, a `Quality` outside 1 to
-100, or a `MaxWidth`, `MaxSourceDimension`, `MaxSourcePixels`, `MaxImageDimension`, `MaxImagePixels`, or
-`MaxConcurrentDecodes` that is not positive. The image store is also a keyed `IAppKitFileStore` named
+100, a `MaxWidth`, `MaxSourceDimension`, `MaxSourcePixels`, `MaxImageDimension`, `MaxImagePixels`,
+`MaxConcurrentDecodes`, `MaxDecodeBytes`, or `MaxTotalDecodeBytes` that is not positive, a
+`MaxSourceDimension` over 16383, the largest side a WebP image can have, or a `MaxDecodeBytes` over
+`MaxTotalDecodeBytes`. The image store is also a keyed `IAppKitFileStore` named
 `AppKitContentImages.StoreName`.
 
 ## Endpoints
@@ -130,8 +134,8 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
   largest rendition when none is that wide or `w` is missing. The answer is cached for a year as
   `immutable`, because a new upload always gets a new id.
 - If an image has no renditions, as for images stored before every upload got them, the first WebP
-  request writes them. A baseline JPEG or opaque lossy WebP image over `MaxSourceDimension` or
-  `MaxSourcePixels` is decoded at a reduced size for them. Until they are written, and for an image that cannot be decoded, the
+  request writes them. A baseline JPEG or opaque lossy WebP image over `MaxSourceDimension`,
+  `MaxSourcePixels`, or `MaxDecodeBytes` is decoded at a reduced size for them. Until they are written, and for an image that cannot be decoded, the
   original is cached for one hour, so the browser can pick up the renditions later.
 - If the chosen rendition's file is gone from the store, the request writes the missing widths again.
   A rendition whose file is gone is dropped instead when its width is no longer made. If the rewrite
@@ -167,13 +171,32 @@ The size comes from the image header before any pixels are decoded. An image ove
 or `MaxImagePixels` is refused outright.
 
 A baseline JPEG, with all its color components in one scan, and an opaque lossy WebP decode in rows at
-a reduced size. They decode smaller when they are much wider than `MaxWidth`, or when their full size
-is over `MaxSourceDimension` or `MaxSourcePixels`. A 200 megapixel phone photo decodes at an eighth of
-its size. Other images keep their full size in memory while they decode, whatever the scale: PNG, GIF,
-progressive or multi-scan JPEG, and lossless, transparent, or animated WebP. The package reads which
-kind an upload is from its bytes, and refuses one of these over `MaxSourceDimension` or
-`MaxSourcePixels`. A JPEG or WebP file with any irregular structure, such as stray bytes between JPEG
-segments or a RIFF size that does not match the file, counts as one of these. An animated GIF gets renditions of its first frame.
+a reduced size. They decode at the smallest power-of-two reduction that keeps them at least `MaxWidth`
+wide. A 200 megapixel phone photo decodes at an eighth of its size. When that size is over
+`MaxSourceDimension`, `MaxSourcePixels`, or `MaxDecodeBytes`, a JPEG decodes at the largest of the
+scales 1/8 to 7/8 that fits, and a WebP at the largest size that fits. Other images keep their full size
+in memory while they decode, whatever the scale: PNG, GIF, progressive or multi-scan JPEG, and lossless,
+transparent, or animated WebP. The package reads which kind an upload is from its bytes, and refuses one
+of these over `MaxSourceDimension` or `MaxSourcePixels`. A JPEG or WebP file with any irregular
+structure, such as stray bytes between JPEG segments, a RIFF size that does not match the file, or a
+JPEG that ends before its end marker, counts as one of these. The WebP check seeks through the file, so
+it needs a seekable stream, and a WebP image read from any other stream counts as one of these too. An
+animated GIF gets renditions of its first frame.
+
+### Memory
+
+Before it decodes an image, the package estimates from the header the most memory the decode and the
+renditions take. The estimate counts the decoder's own memory, such as the coefficients of a progressive
+JPEG or the rows of an interlaced PNG, the bitmap, and the WebP encoder for the largest rendition. The
+encoder takes the most for noisy images, and the estimate counts that, so most images take well under
+their estimate. An image whose estimate is over `MaxDecodeBytes` at every size it can decode at is
+refused. A decode waits until its estimate fits in `MaxTotalDecodeBytes` beside the decodes that run, so
+small images convert side by side and large ones one at a time.
+
+The defaults leave room for an app of about 200 MiB in a 512 MiB container. With them, the widest
+rendition is at most about 8 megapixels, so a photo taller than about twice its width gets a narrower
+widest rendition. In a larger container, raise both limits. With 1 GiB, 512 MiB for each suits an app
+of the same size.
 
 Dimensions and renditions follow the EXIF orientation, all eight of them, so a portrait photo from a
 phone is stored as portrait. Widths count as displayed, so a phone photo taken upright still gets a
