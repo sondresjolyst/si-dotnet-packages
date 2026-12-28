@@ -122,18 +122,31 @@ public sealed class ReviewFixTests : IDisposable
     }
 
     [Fact]
-    public async Task An_upload_over_the_pixel_cap_keeps_its_original_and_is_remembered()
+    public async Task A_png_upload_over_the_pixel_cap_is_refused_and_leaves_nothing()
     {
         await using var app = await TestApp.StartAsync(storage: new() { ["Storage:MaxSourcePixels"] = "100000" });
 
-        var image = await app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(400, 400)), "big.png", "u1"));
-        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{image.Id}", roles: null, accept: "image/webp");
+        var refused = await Assert.ThrowsAsync<AppKitFileRefusedException>(() =>
+            app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(400, 400)), "big.png", "u1")));
 
-        Assert.Empty(image.Variants);
-        Assert.Equal((400, 400), (image.Width, image.Height));
-        Assert.Equal("image/png", response.Content.Headers.ContentType!.MediaType);
-        Assert.True(app.Backfill.HasFailed(image.Id));
-        Assert.Equal(1, app.Processor.DecodeAttempts);
+        Assert.Equal("The image exceeds the 100000 pixel limit for PNG files.", refused.Message);
+        Assert.Empty(app.Files());
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+    }
+
+    [Fact]
+    public async Task An_upload_whose_only_rendition_is_refused_by_the_store_is_refused_and_leaves_nothing()
+    {
+        await using var app = await TestApp.StartAsync(flaky: true);
+        app.Flaky.Refuse = "300.webp";
+
+        var refused = await Assert.ThrowsAsync<AppKitFileRefusedException>(() =>
+            app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(300, 200)), "small.png", "u1")));
+
+        Assert.Equal("The image could not be converted to WebP.", refused.Message);
+        Assert.Empty(app.Files());
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImageVariant>().CountAsync()));
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
     }
 
     [Fact]

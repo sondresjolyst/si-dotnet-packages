@@ -93,13 +93,15 @@ the default list instead of adding to it.
 | `Widths` | 384, 640, 768, 1024, 1366, 1600 | The rendition widths below the image's own width. |
 | `MaxWidth` | 2000 | The widest rendition. A wider image gets one at this width as its largest. |
 | `Quality` | 80 | The WebP quality from 1 to 100. |
-| `MaxSourceDimension` | 8000 | The longest side that renditions are made from. A larger image is served as uploaded. |
-| `MaxSourcePixels` | 40,000,000 | The most pixels that renditions are made from. A larger image is served as uploaded. |
+| `MaxSourceDimension` | 8000 | The longest side of the bitmap that renditions are made from. A larger JPEG or WebP image is decoded at a reduced size. A larger PNG or GIF image is refused. |
+| `MaxSourcePixels` | 40,000,000 | The most pixels of the bitmap that renditions are made from. A larger JPEG or WebP image is decoded at a reduced size. A larger PNG or GIF image is refused. |
+| `MaxImageDimension` | 32768 | The longest side of an image that is accepted at all. A larger image is refused before it is decoded. |
+| `MaxImagePixels` | 250,000,000 | The most pixels of an image that is accepted at all, above the 200 megapixels of the largest phone cameras. A larger image is refused before it is decoded. |
 | `MaxConcurrentDecodes` | 2 | The most images decoded and encoded at the same time, which bounds the memory they take. |
 
 The app fails to start with a blank `ImagesPath`, a `MaxImageBytes` below 1, a `Quality` outside 1 to
-100, or a `MaxWidth`, `MaxSourceDimension`, `MaxSourcePixels`, or `MaxConcurrentDecodes` that is not
-positive. The image store is also a keyed `IAppKitFileStore` named
+100, or a `MaxWidth`, `MaxSourceDimension`, `MaxSourcePixels`, `MaxImageDimension`, `MaxImagePixels`, or
+`MaxConcurrentDecodes` that is not positive. The image store is also a keyed `IAppKitFileStore` named
 `AppKitContentImages.StoreName`.
 
 ## Endpoints
@@ -109,9 +111,9 @@ positive. The image store is also a keyed `IAppKitFileStore` named
 | Route | Who | What it does |
 | --- | --- | --- |
 | `GET {id}?w=` | Everyone | Answers the image. See the serving section. |
-| `GET {id}.webp?w=` | Everyone | Answers the WebP rendition picked by `w`, or the original while there is none, whatever the client accepts. See the serving section. |
+| `GET {id}.webp?w=` | Everyone | Answers the WebP rendition picked by `w`, whatever the client accepts. See the serving section. |
 | `GET dimensions?ids=` | Everyone | Answers `id`, `width`, and `height` for up to 100 comma-separated ids. An image without recorded dimensions is measured once and the result kept. Unknown ids and images that cannot be decoded are left out. |
-| `POST` with a form `file` | `Policy` | Saves the image and answers `{ id, url }`. The URL is `PublicBase` and the id. A refused file answers a validation problem keyed by `file`, with the reason as the title too. |
+| `POST` with a form `file` | `Policy` | Saves the image with its renditions and answers `{ id, url }`. The URL is `PublicBase` and the id. A refused file answers a validation problem keyed by `file`, with the reason as the title too. |
 | `DELETE {id}` | `Policy` | Deletes the image, its renditions, and their files, and answers `204`. |
 
 | Option | Default | Meaning |
@@ -127,9 +129,10 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
 - If the browser accepts `image/webp`, it gets the smallest rendition at least `w` pixels wide, or the
   largest rendition when none is that wide or `w` is missing. The answer is cached for a year as
   `immutable`, because a new upload always gets a new id.
-- If an image has no renditions yet, as for images from before renditions existed, the first WebP
-  request writes them. Until then, and for an image that cannot be decoded, the original is cached for
-  one hour, so the browser can pick up the renditions later.
+- If an image has no renditions, as for images stored before every upload got them, the first WebP
+  request writes them. A JPEG or WebP image over `MaxSourceDimension` or `MaxSourcePixels` is decoded
+  at a reduced size for them. Until they are written, and for an image that cannot be decoded, the
+  original is cached for one hour, so the browser can pick up the renditions later.
 - If the chosen rendition's file is gone from the store, the request writes the missing widths again.
   A rendition whose file is gone is dropped instead when its width is no longer made. If the rewrite
   fails, the next best rendition is served, cached for one hour, or the original when no rendition file
@@ -144,8 +147,8 @@ even when the browser goes away, so the next request finds it saved. A request t
 waits for a decode does not start one. When the app stops, the work stops and its new files are
 deleted.
 
-An image that cannot be decoded, or is over `MaxSourceDimension` or `MaxSourcePixels`, is remembered,
-so later requests do not decode or measure it again. The package remembers the last 1024 such images.
+An image that cannot be decoded, or is over the size limits, is remembered, so later requests do not
+decode or measure it again. The package remembers the last 1024 such images.
 A passing error, such as a failed write or a failed database save, deletes the new renditions again.
 After a first write the next request tries once more. After a rewrite of lost renditions the next try
 waits five minutes. The package remembers the last 1024 such images.
@@ -156,19 +159,28 @@ processes can write renditions for the same image at the same time. See
 
 ## Images
 
-Uploads are PNG, JPEG, WebP, GIF, or AVIF, told apart by their first bytes. Dimensions and renditions
-follow the EXIF orientation, all eight of them, so a portrait photo from a phone is stored as
-portrait. Widths count as displayed, so a phone photo taken upright still gets a rendition `MaxWidth`
-pixels wide. A JPEG decodes at a reduced size when it is much wider than `MaxWidth`. A PNG or GIF
-decodes at full size and is then resized. If a width fails, the renditions already written are
-deleted again.
+Uploads are PNG, JPEG, WebP, or GIF, told apart by their first bytes. AVIF is refused, because the
+SkiaSharp build cannot decode it. Every upload gets its WebP renditions before it is saved. An upload
+that gets none is refused, and its file is deleted again.
+
+The size comes from the image header before any pixels are decoded. An image over `MaxImageDimension`
+or `MaxImagePixels` is refused outright. A JPEG or WebP image decodes at a reduced size when it is much
+wider than `MaxWidth`, or when its full size is over `MaxSourceDimension` or `MaxSourcePixels`. A 200
+megapixel phone photo decodes at an eighth of its size. A PNG or GIF image decodes at full size and is
+then resized, so one over `MaxSourceDimension` or `MaxSourcePixels` is refused. An animated GIF gets
+renditions of its first frame.
+
+Dimensions and renditions follow the EXIF orientation, all eight of them, so a portrait photo from a
+phone is stored as portrait. Widths count as displayed, so a phone photo taken upright still gets a
+rendition `MaxWidth` pixels wide. If a width fails, the renditions already written are deleted again.
 
 ## The service
 
 `IContentImageService` is for your own endpoints, such as a form that saves a cover image.
 
 - `CreateAsync` saves an upload, records its dimensions, writes its renditions, and adds the rows in
-  one save. If that save fails, it deletes the files again.
+  one save. It throws `AppKitFileRefusedException` when the upload gets no renditions. If the
+  renditions or the save fail, it deletes the files again.
 - `DeleteAsync` deletes an image's rows first and its files after, so a failure leaves stray files
   rather than rows that point at nothing.
 - `DeleteOrphansAsync` takes the ids of images that may have lost their last reference and deletes the
