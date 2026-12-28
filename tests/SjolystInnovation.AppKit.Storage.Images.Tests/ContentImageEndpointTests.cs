@@ -290,7 +290,7 @@ public class ContentImageEndpointTests
     }
 
     [Fact]
-    public async Task A_lost_rendition_of_a_width_no_longer_made_is_dropped()
+    public async Task A_lost_rendition_of_a_width_no_longer_made_is_dropped_and_the_width_now_made_is_written()
     {
         await using var app = await TestApp.StartAsync();
         var id = await UploadAsync(app, TestImages.Png(1600, 900));
@@ -305,11 +305,12 @@ public class ContentImageEndpointTests
         foreach (var response in new[] { first, second })
         {
             Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
-            Assert.Equal(1600, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+            Assert.Equal(1366, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
         }
         Assert.Equal(attempts, app.Processor.DecodeAttempts);
-        Assert.Equal([384, 640, 768, 1024, 1600], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.Width).OrderBy(w => w).ToListAsync()));
-        Assert.Equal(files, app.Files().Length);
+        Assert.Equal([384, 640, 768, 1024, 1366, 1600], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.Width).OrderBy(w => w).ToListAsync()));
+        // The 1366 file was deleted to start with, and the heal writes it again.
+        Assert.Equal(files + 1, app.Files().Length);
     }
 
     [Fact]
@@ -511,7 +512,7 @@ public class ContentImageEndpointTests
     }
 
     [Fact(Timeout = 60_000)]
-    public async Task A_lost_rendition_wider_than_the_memory_limit_now_allows_is_dropped_and_nothing_is_remembered_as_failed()
+    public async Task A_lost_rendition_wider_than_the_memory_limit_now_allows_is_replaced_by_the_narrower_ones_that_fit()
     {
         // An image stored with a rendition at its full 1170 px, which the memory limit now caps narrower.
         await using var app = await TestApp.StartAsync();
@@ -531,7 +532,13 @@ public class ContentImageEndpointTests
         Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
         Assert.False(app.Backfill.HasFailed(id));
         Assert.False(app.Backfill.HealFailedRecently(id));
-        Assert.Equal([384], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == id).Select(v => v.Width).ToListAsync()));
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == id).Select(i => i.StoredPath).SingleAsync());
+        var cap = (await app.Processor.PlanAsync(stored, CancellationToken.None)).MaxRenditionWidth;
+        Assert.InRange(cap, 769, 1169);
+        // The 1170 row goes, and the configured widths below the new widest one come with it.
+        var rows = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == id).OrderBy(v => v.Width).ToListAsync());
+        Assert.Equal([384, 640, 768, cap], rows.Select(r => r.Width));
+        Assert.All(rows, r => Assert.True(File.Exists(Path.Combine(app.Root, r.StoredPath)), $"The {r.Width} px file is missing."));
     }
 
     [Fact(Timeout = 60_000)]

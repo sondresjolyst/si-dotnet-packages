@@ -212,7 +212,7 @@ internal sealed partial class ImageProcessor(
             }
             DecodeInfo kind;
             await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
-                kind = DecodeKind.Read(raw, codec.EncodedFormat, info.Size, raw.CanSeek ? raw.Length : _options.MaxImageBytes, _options.MaxDecodeBytes, cancellationToken);
+                kind = DecodeKind.Read(raw, codec.EncodedFormat, info.Size, raw.CanSeek ? raw.Length : _options.MaxImageBytes, _options.MaxDecodeBytes, FitsBitmap(info.Size), cancellationToken);
             // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
             if (kind.Buffered is not null && !FitsBitmap(info.Size))
             {
@@ -253,7 +253,9 @@ internal sealed partial class ImageProcessor(
                 if (cap > bestCap)
                     (best, bestCap) = (candidate, cap);
             }
-            if (bestCap > 0)
+            // A rendition narrower than the smallest width the options make, or than the image, is no use.
+            var floor = Math.Min(DisplayWidth(info.Size), _options.Widths.Where(w => w > 0).DefaultIfEmpty(_options.MaxWidth).Min());
+            if (bestCap >= floor)
             {
                 LogNarrowed(storedPath, info.Width, info.Height, bestCap);
                 return DecodePlan.Ready(storedPath, info.Size, best, origin, Cost(best, bestCap), bestCap, opaque);
@@ -353,6 +355,10 @@ internal sealed partial class ImageProcessor(
 
     private static int RenditionHeight(int displayHeight, int displayWidth, int width) =>
         Math.Max(1, (int)Math.Round((double)displayHeight * width / displayWidth));
+
+    /// <summary>The widths of the renditions that <paramref name="plan"/> makes, empty when it decodes nothing.</summary>
+    internal IReadOnlyList<int> PlannedWidths(DecodePlan plan) =>
+        plan.Decodes ? Widths(IsQuarterTurn(plan.Origin) ? plan.Size.Height : plan.Size.Width, plan.MaxRenditionWidth) : [];
 
     /// <summary>
     /// Waits for room to run the decode of <paramref name="plan"/>. A plan that decodes nothing does not

@@ -420,6 +420,32 @@ internal static class TestImages
             bits.Put(s < 232 ? 0u : 1u, 1);
     }
 
+    /// <summary>A RIFF chunk: its name, its size, its payload, and a pad byte to an even size.</summary>
+    public static byte[] Chunk(ReadOnlySpan<byte> fourCc, byte[] payload)
+    {
+        using var chunk = new MemoryStream();
+        chunk.Write(fourCc);
+        chunk.Write(BitConverter.GetBytes(payload.Length));
+        chunk.Write(payload);
+        if ((payload.Length & 1) != 0)
+            chunk.WriteByte(0);
+        return chunk.ToArray();
+    }
+
+    /// <summary>An animated WebP of one frame holding <paramref name="frameChunks"/>, with the sizes given.</summary>
+    public static byte[] AnimatedFrame(byte[] frameChunks, int frameWidth, int frameHeight, int canvasWidth, int canvasHeight)
+    {
+        var file = AnimatedWebp([.. new byte[12], .. frameChunks], frameWidth, frameHeight);
+        // The canvas size sits in the VP8X chunk, at byte 24 for width and 27 for height, less one each.
+        file[24] = (byte)(canvasWidth - 1);
+        file[25] = (byte)((canvasWidth - 1) >> 8);
+        file[26] = (byte)((canvasWidth - 1) >> 16);
+        file[27] = (byte)(canvasHeight - 1);
+        file[28] = (byte)((canvasHeight - 1) >> 8);
+        file[29] = (byte)((canvasHeight - 1) >> 16);
+        return file;
+    }
+
     /// <summary>An animated WebP of one frame, the VP8L stream of <paramref name="lossless"/>.</summary>
     public static byte[] AnimatedWebp(byte[] lossless, int width, int height)
     {

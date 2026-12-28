@@ -198,8 +198,8 @@ in `MaxTotalDecodeBytes` beside the decodes that run, so small images convert si
 one at a time.
 
 Reading the headers takes memory outside these limits: up to twice `MaxConcurrentDecodes` headers are
-read at once, and the WebP decoder holds the whole file while it reads one, so this is at most about
-twice `MaxConcurrentDecodes` times `MaxImageBytes`.
+read at once, and for a WebP the decoder holds the whole file while the package reads one lossless chunk
+of it at a time, so this is at most about four times `MaxConcurrentDecodes` times `MaxImageBytes`.
 
 The defaults leave room for an app of about 200 MiB in a 512 MiB container. With them, the widest
 rendition is at most about 7 megapixels, so a photo taller than about twice its width gets a narrower

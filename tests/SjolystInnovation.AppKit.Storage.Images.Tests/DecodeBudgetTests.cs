@@ -172,8 +172,25 @@ public sealed class DecodeBudgetTests : IDisposable
         Assert.True(plan.Decodes);
         Assert.InRange(plan.MaxRenditionWidth, 640, 1169);
         Assert.True(plan.Cost <= new AppKitContentImagesOptions().MaxDecodeBytes, $"The estimate is {plan.Cost} bytes.");
+        // The cap is the widest that fits: one pixel more is over the limit.
+        var png = TestImages.Png(1170, 7000);
+        var kind = DecodeKind.Read(new MemoryStream(png), SKEncodedImageFormat.Png, new SKSizeI(1170, 7000), png.Length);
+        Assert.True(processor.EstimateBytes(plan.Size, 1170, SKEncodedOrigin.TopLeft, kind, opaque: false, plan.MaxRenditionWidth + 1) > new AppKitContentImagesOptions().MaxDecodeBytes);
         Assert.Equal(plan.MaxRenditionWidth, result.Variants[^1].Width);
         Assert.Equal(plan.MaxRenditionWidth, result.Widths[^1]);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task An_image_whose_widest_fitting_rendition_is_narrower_than_the_smallest_width_is_refused()
+    {
+        // At 48 MiB the bitmap and overhead of a 1000 by 4000 PNG leave room for a rendition a few pixels wide.
+        var (processor, path) = await StoreAsync(TestImages.Png(1000, 4000), "long.png",
+            new AppKitContentImagesOptions { MaxDecodeBytes = 48 << 20, MaxTotalDecodeBytes = 48 << 20 });
+
+        var result = await processor.GenerateWebpVariantsAsync(path, CancellationToken.None);
+
+        Assert.True(result.Undecodable);
+        Assert.Equal("The image is too large to convert as a PNG file. Save it as a standard JPEG, or make it smaller, and try again.", result.Refusal);
     }
 
     [Theory(Timeout = 60_000)]

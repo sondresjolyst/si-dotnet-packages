@@ -1,11 +1,13 @@
 namespace SjolystInnovation.AppKit.Storage.Images;
 
 /// <summary>
-/// Reads the header of a WebP lossless stream the way libwebp 1.5 does, and adds up the memory libwebp
-/// takes for it next to the pixels: the prefix code tables of every group, the group records, the
-/// entropy image that picks a group for each tile, and the transform images. Each prefix code table is
-/// sized from its code lengths, as libwebp sizes it. A stream this reader cannot follow, or one that takes
-/// more work to read than <see cref="WorkLimit"/>, gets no estimate.
+/// Reads the header of a WebP lossless stream the way libwebp 1.5 does, and adds up the resident memory
+/// libwebp takes for it next to the pixels: the prefix code tables it fills for every group, the group
+/// records, the entropy image that picks a group for each tile, and the transform images. Each prefix code
+/// table is sized from its code lengths, as libwebp sizes it. libwebp reserves more for the tables than it
+/// fills, but pages it never touches take no resident memory, which is what a container's memory limit
+/// counts. A stream this reader cannot follow, or one that takes more work to read than
+/// <see cref="WorkLimit"/>, gets no estimate.
 /// </summary>
 internal static class WebpLossless
 {
@@ -22,6 +24,9 @@ internal static class WebpLossless
 
         /// <summary>The memory over which a read stops and answers more than this.</summary>
         public long CostLimit { get; } = costLimit;
+
+        /// <summary>The steps of work taken so far.</summary>
+        public long Spent => WorkLimit - _work;
 
         /// <summary>Takes <paramref name="steps"/> of work. False once the work runs out.</summary>
         public bool Take(long steps)

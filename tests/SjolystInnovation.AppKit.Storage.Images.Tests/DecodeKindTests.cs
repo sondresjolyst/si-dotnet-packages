@@ -259,6 +259,36 @@ public class DecodeKindTests
         Assert.True(info.WorkingBytes > 4096L * (5 * 256 * 4 + 568), $"The estimate is {info.WorkingBytes} bytes.");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_lossless_webp_refused_for_its_size_is_not_read(bool fullSizeFits)
+    {
+        // 16383 by 16383 takes 1 GiB at four bytes a pixel, over a 224 MiB limit, and is over the bitmap limits.
+        var webp = TestImages.LargeTransformsWebp();
+        var budget = new WebpLossless.Budget(224 << 20, CancellationToken.None);
+
+        var info = DecodeKind.Read(new MemoryStream(webp), SKEncodedImageFormat.Webp, new SKSizeI(16383, 16383), webp.Length, budget, fullSizeFits);
+
+        Assert.Equal(DecodeKind.Unbounded, info.WorkingBytes);
+        Assert.Equal(0, budget.Spent);
+    }
+
+    [Fact]
+    public void An_animated_frame_counts_its_alpha_at_the_size_of_its_vp8_bitstream()
+    {
+        // The frame header and the canvas say 1 by 1, the VP8 bitstream 256 by 256. The alpha stream has a
+        // group for each 4 by 4 tile of 256 by 256, which reads right only at that size.
+        var lossy = TestImages.Webp(256, 256);
+        var groups = TestImages.ManyGroupsWebp(256, 256);
+        byte[] alpha = [1, .. groups.AsSpan(20 + 5)];
+        var animated = TestImages.AnimatedFrame([.. TestImages.Chunk("ALPH"u8, alpha), .. lossy.AsSpan(12)], 1, 1, 1, 1);
+
+        var working = DecodeKind.Read(new MemoryStream(animated), SKEncodedImageFormat.Webp, new SKSizeI(1, 1), animated.Length).WorkingBytes;
+
+        Assert.InRange(working, 4096L * (5 * 256 * 4 + 568), 4096L * (5 * 256 * 4 + 568) + (2 << 20));
+    }
+
     [Fact]
     public void An_animated_webp_counts_the_tables_of_its_lossless_frames()
     {

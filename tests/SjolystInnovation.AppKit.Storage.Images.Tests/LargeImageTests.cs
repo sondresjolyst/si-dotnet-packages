@@ -349,9 +349,10 @@ public sealed class LargeImageTests
     }
 
     [Fact(Timeout = 120_000)]
-    public async Task A_lossless_webp_of_noisy_alpha_whose_header_claims_opaque_converts_within_its_estimate()
+    public async Task A_lossless_webp_never_counts_as_opaque_so_noisy_alpha_converts_within_its_estimate()
     {
-        // Its header flag says opaque, but the pixels carry alpha, so the plan takes the alpha encoder figures.
+        // Its alpha_is_used bit is cleared over pixels with alpha. A lossless WebP never takes the opaque
+        // encoder figures, whatever the bit says.
         var webp = TestImages.NoisyAlphaWebpClaimingOpaque(1500, 1500);
         await using var app = await TestApp.StartAsync(storage: LargeUploads);
 

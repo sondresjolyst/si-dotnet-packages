@@ -509,12 +509,18 @@ internal sealed class ContentImageService<TContext>(
 
             VariantResult result;
             var plan = await processor.PlanAsync(storedPath, cancellationToken);
+            // A heal writes the missing widths, and any width the plan makes that has no row, such as a
+            // narrower widest rendition when the memory limit no longer takes the old one.
+            var only = existing.Count == 0 ? null : missing.Select(m => m.Width)
+                .Concat(processor.PlannedWidths(plan).Where(w => existing.All(r => r.Width != w)))
+                .Distinct()
+                .ToList();
             using (await processor.WaitForDecodeSlotAsync(plan, cancellationToken))
             {
                 decoding = true;
                 using var timeout = new CancellationTokenSource(backfill.WriteTimeout, backfill.Time);
                 using var work = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, backfill.Stopping);
-                result = await processor.GenerateInSlotAsync(plan, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
+                result = await processor.GenerateInSlotAsync(plan, work.Token, only);
             }
             generated.AddRange(result.Variants);
             if (existing.Count == 0)
@@ -552,13 +558,16 @@ internal sealed class ContentImageService<TContext>(
                 else
                     failed = true;
             }
+            // A width the plan makes that had no row gets one.
+            rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
+            db.Set<ContentImageVariant>().AddRange(rows);
             await db.SaveChangesAsync(CancellationToken.None);
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
             else
                 backfill.ForgetHealFailure(imageId);
-            return existing.Where(r => db.Entry(r).State != EntityState.Detached).ToList();
+            return [.. existing.Where(r => db.Entry(r).State != EntityState.Detached), .. rows];
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
         catch (Exception)
