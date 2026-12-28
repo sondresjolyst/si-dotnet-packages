@@ -237,6 +237,106 @@ public class ContentImageEndpointTests
         Assert.Equal(0, app.Backfill.LockCount);
     }
 
+    private static async Task<string> DeleteRenditionAsync(TestApp app, int width)
+    {
+        var path = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.Width == width).Select(v => v.StoredPath).SingleAsync());
+        File.Delete(Path.Combine(app.Root, path));
+        return path;
+    }
+
+    [Theory]
+    [InlineData("", "image/webp")]
+    [InlineData(".webp", null)]
+    public async Task A_rendition_whose_file_is_gone_is_written_again_and_served(string suffix, string? accept)
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        var files = app.Files().Length;
+        var lost = await DeleteRenditionAsync(app, 768);
+        var attempts = app.Processor.DecodeAttempts;
+
+        var first = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}{suffix}?w=700", roles: null, accept: accept);
+        var second = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}{suffix}?w=700", roles: null, accept: accept);
+
+        foreach (var response in new[] { first, second })
+        {
+            Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
+            Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+            Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        }
+        Assert.Equal(attempts + 1, app.Processor.DecodeAttempts);
+        var paths = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync());
+        Assert.Equal(6, paths.Count);
+        Assert.DoesNotContain(lost, paths);
+        Assert.All(paths, p => Assert.True(File.Exists(Path.Combine(app.Root, p))));
+        Assert.Equal(files, app.Files().Length);
+        Assert.Equal(0, app.Backfill.LockCount);
+    }
+
+    [Fact]
+    public async Task Concurrent_requests_write_a_lost_rendition_once()
+    {
+        await using var app = await TestApp.StartAsync(file: true);
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        var files = app.Files().Length;
+        await DeleteRenditionAsync(app, 768);
+        var attempts = app.Processor.DecodeAttempts;
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp")));
+
+        foreach (var response in responses)
+            Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        Assert.Equal(attempts + 1, app.Processor.DecodeAttempts);
+        Assert.Equal(files, app.Files().Length);
+        Assert.Equal(0, app.Backfill.LockCount);
+    }
+
+    [Fact]
+    public async Task A_lost_rendition_of_a_width_no_longer_made_is_dropped()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 1366);
+        await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.Width == 1366).ExecuteUpdateAsync(u => u.SetProperty(v => v.Width, 1300)));
+        var files = app.Files().Length;
+
+        var first = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=1300", roles: null, accept: "image/webp");
+        var attempts = app.Processor.DecodeAttempts;
+        var second = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=1300", roles: null, accept: "image/webp");
+
+        foreach (var response in new[] { first, second })
+        {
+            Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+            Assert.Equal(1600, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        }
+        Assert.Equal(attempts, app.Processor.DecodeAttempts);
+        Assert.Equal([384, 640, 768, 1024, 1600], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.Width).OrderBy(w => w).ToListAsync()));
+        Assert.Equal(files, app.Files().Length);
+    }
+
+    [Fact]
+    public async Task While_a_lost_rendition_cannot_be_written_the_next_best_stands_in_briefly()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 768);
+        var original = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        await File.WriteAllBytesAsync(Path.Combine(app.Root, original), TestImages.BrokenPng());
+
+        var first = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp");
+        var attempts = app.Processor.DecodeAttempts;
+        var second = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp");
+
+        foreach (var response in new[] { first, second })
+        {
+            Assert.Equal("image/webp", response.Content.Headers.ContentType!.MediaType);
+            Assert.Equal("public, max-age=3600", response.Headers.CacheControl!.ToString());
+            Assert.Equal(1024, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        }
+        Assert.Equal(attempts, app.Processor.DecodeAttempts);
+        Assert.True(app.Backfill.HasFailed(id));
+    }
+
     [Fact]
     public async Task The_webp_route_serves_a_rendition_without_an_accept_header_and_writes_missing_ones()
     {

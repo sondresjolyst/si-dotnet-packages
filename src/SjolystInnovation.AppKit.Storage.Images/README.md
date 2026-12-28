@@ -130,6 +130,9 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
 - If an image has no renditions yet, as for images from before renditions existed, the first WebP
   request writes them. Until then, and for an image that cannot be decoded, the original is cached for
   one hour, so the browser can pick up the renditions later.
+- If the chosen rendition's file is gone from the store, the request writes the missing renditions
+  again, and a rendition of a width no longer made is dropped. If that fails, the next best rendition is
+  served, cached for one hour, or the original when no rendition file is left.
 - Any other browser gets the original, cached for a year as `immutable`.
 
 `GET {id}.webp` ignores `Accept` and answers every client as a browser that accepts WebP. Use it for a

@@ -123,22 +123,43 @@ internal static class ContentImageHandlers<TContext>
 
     /// <summary>
     /// Serves the smallest rendition at least <paramref name="w"/> pixels wide, or the largest. Renditions
-    /// that are missing are written first. Without a rendition the original is served with a short cache.
+    /// that are missing, or whose files are gone, are written first. Until that succeeds, the next best
+    /// rendition is served with a short cache, or the original when no rendition file is left.
     /// </summary>
     private static async Task<IResult> ServeWebpAsync(TContext db, IAppKitFileStore store, ContentImage image, int? w, HttpContext http)
     {
         var variants = image.Variants.Count > 0
             ? image.Variants.ToList()
-            : await ContentImageService<TContext>.EnsureVariantsAsync(db,
-                http.RequestServices.GetRequiredService<ImageProcessor>(),
-                http.RequestServices.GetRequiredService<VariantBackfill>(),
-                store, image.Id, image.StoredPath, http.RequestAborted);
+            : await EnsureVariantsAsync(db, store, image, http, heal: false);
 
         var chosen = PickVariant(variants, w);
         if (chosen is not null && await store.ExistsAsync(chosen.StoredPath, http.RequestAborted))
         {
             http.Response.Headers.CacheControl = ImmutableCache;
             return TypedResults.File(await store.OpenReadAsync(chosen.StoredPath, http.RequestAborted), "image/webp");
+        }
+
+        if (chosen is not null)
+        {
+            // The chosen file is gone, so the missing renditions are written again.
+            var healed = await EnsureVariantsAsync(db, store, image, http, heal: true);
+            if (healed.Count > 0)
+                variants = healed;
+            chosen = PickVariant(variants, w);
+            if (chosen is not null && await store.ExistsAsync(chosen.StoredPath, http.RequestAborted))
+            {
+                http.Response.Headers.CacheControl = ImmutableCache;
+                return TypedResults.File(await store.OpenReadAsync(chosen.StoredPath, http.RequestAborted), "image/webp");
+            }
+
+            // Until the chosen width heals, the next best rendition stands in briefly.
+            foreach (var standIn in ByPreference(variants, w))
+            {
+                if (!await store.ExistsAsync(standIn.StoredPath, http.RequestAborted))
+                    continue;
+                http.Response.Headers.CacheControl = ShortCache;
+                return TypedResults.File(await store.OpenReadAsync(standIn.StoredPath, http.RequestAborted), "image/webp");
+            }
         }
 
         http.Response.Headers.CacheControl = ShortCache;
@@ -225,13 +246,20 @@ internal static class ContentImageHandlers<TContext>
         return TypedResults.NoContent();
     }
 
-    internal static ContentImageVariant? PickVariant(IReadOnlyCollection<ContentImageVariant> variants, int? w)
+    internal static ContentImageVariant? PickVariant(IReadOnlyCollection<ContentImageVariant> variants, int? w) =>
+        ByPreference(variants, w).FirstOrDefault();
+
+    // The renditions from best to worst: the narrowest at least w wide first, then the widest of the rest.
+    private static IEnumerable<ContentImageVariant> ByPreference(IReadOnlyCollection<ContentImageVariant> variants, int? w)
     {
-        var ordered = variants.OrderBy(v => v.Width).ToList();
-        if (ordered.Count == 0)
-            return null;
-        if (w is null)
-            return ordered[^1];
-        return ordered.FirstOrDefault(v => v.Width >= w) ?? ordered[^1];
+        var wide = variants.Where(v => w is not null && v.Width >= w).OrderBy(v => v.Width);
+        var rest = variants.Where(v => w is null || v.Width < w).OrderByDescending(v => v.Width);
+        return wide.Concat(rest);
     }
+
+    private static Task<List<ContentImageVariant>> EnsureVariantsAsync(TContext db, IAppKitFileStore store, ContentImage image, HttpContext http, bool heal) =>
+        ContentImageService<TContext>.EnsureVariantsAsync(db,
+            http.RequestServices.GetRequiredService<ImageProcessor>(),
+            http.RequestServices.GetRequiredService<VariantBackfill>(),
+            store, image.Id, image.StoredPath, http.RequestAborted, heal);
 }

@@ -397,20 +397,35 @@ internal sealed class ContentImageService<TContext>(
 
     /// <summary>
     /// Gets an image's renditions and writes them first when it has none, as for images uploaded before
-    /// renditions existed. An image that failed to decode before is not tried again.
+    /// renditions existed. With <paramref name="heal"/> set, a rendition whose file is gone is written again,
+    /// and a row for a width no longer made is removed. An image that failed to decode before is not tried
+    /// again.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
-        DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken)
+        DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
+        bool heal = false)
     {
         if (backfill.HasFailed(imageId))
             return [];
         using var _ = await backfill.LockAsync(imageId, cancellationToken);
         var generated = new List<GeneratedVariant>();
         var rows = new List<ContentImageVariant>();
+        List<ContentImageVariant> existing = [];
         try
         {
-            var existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
-            if (existing.Count > 0 || backfill.HasFailed(imageId))
+            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
+            if (backfill.HasFailed(imageId))
+                return existing;
+            var missing = new List<ContentImageVariant>();
+            if (heal)
+            {
+                foreach (var row in existing)
+                {
+                    if (!await store.ExistsAsync(row.StoredPath, cancellationToken))
+                        missing.Add(row);
+                }
+            }
+            if (existing.Count > 0 && missing.Count == 0)
                 return existing;
 
             var result = await processor.GenerateWebpVariantsAsync(storedPath, cancellationToken);
@@ -420,19 +435,43 @@ internal sealed class ContentImageService<TContext>(
                 // Only a file that cannot be decoded is remembered. A passing error gets another try.
                 if (result.Undecodable)
                     backfill.RememberFailure(imageId);
-                return [];
+                return existing;
             }
-            rows.AddRange(generated.Select(g => Row(imageId, g)));
-            db.Set<ContentImageVariant>().AddRange(rows);
+
+            if (existing.Count == 0)
+            {
+                rows.AddRange(generated.Select(g => Row(imageId, g)));
+                db.Set<ContentImageVariant>().AddRange(rows);
+                await db.SaveChangesAsync(cancellationToken);
+                return rows;
+            }
+
+            // Each missing rendition takes the new file of its width. The other new files are not needed.
+            var used = new List<GeneratedVariant>();
+            foreach (var row in missing)
+            {
+                var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
+                if (fresh is null)
+                {
+                    db.Remove(row);
+                    continue;
+                }
+                (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                used.Add(fresh);
+            }
             await db.SaveChangesAsync(cancellationToken);
-            return rows;
+            var unused = generated.Except(used).ToList();
+            generated.Clear();
+            foreach (var variant in unused)
+                await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
+            return existing.Where(r => db.Entry(r).State != EntityState.Detached).ToList();
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
         catch (Exception)
 #pragma warning restore CA1031
         {
             // No row records these renditions, so their files go too.
-            foreach (var row in rows)
+            foreach (var row in rows.Concat(existing))
                 db.Entry(row).State = EntityState.Detached;
             foreach (var variant in generated)
                 await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
