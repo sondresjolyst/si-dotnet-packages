@@ -132,9 +132,8 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
   one hour, so the browser can pick up the renditions later.
 - Any other browser gets the original, cached for a year as `immutable`.
 
-`GET {id}.webp` ignores `Accept` and always answers as for a browser that accepts WebP, original cached
-for one hour included. Use it for a client that does not send `Accept: image/webp`, or where a URL needs
-a file extension.
+`GET {id}.webp` ignores `Accept` and answers every client as a browser that accepts WebP. Use it for a
+client that does not send `Accept: image/webp`, or where a URL needs a file extension.
 
 An image that cannot be decoded, or is over `MaxSourceDimension` or `MaxSourcePixels`, is remembered,
 so later requests do not decode or measure it again. The package remembers the last 1024 such images.
