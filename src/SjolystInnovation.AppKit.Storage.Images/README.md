@@ -183,7 +183,8 @@ either keeps its image, or fails with a foreign key violation once the image is 
 such a save ends the attempt, and the cleanup makes up to three attempts. On SQLite the transaction
 takes the database write lock, so another save waits for the busy timeout and then fails with
 SQLITE_BUSY.
-Other server databases get the transaction without a lock.
+Other server databases get the transaction without a lock. The cleanup also waits for any rendition
+write of its candidate images, so it never misses a file such a write saves.
 
 `DeleteOrphansAsync` does not support owned EF types that reference `ContentImage`. It throws
 `NotSupportedException` for them.

@@ -149,6 +149,7 @@ public static class AppKitContentImages
                 store.Allowed = AppKitFileKinds.Images;
             });
         services.TryAddSingleton<ImageProcessor>();
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<VariantBackfill>();
         services.TryAddScoped<IContentImageService, ContentImageService<TContext>>();
         return services;
@@ -241,6 +242,24 @@ internal sealed class ContentImageService<TContext>(
             throw new InvalidOperationException("DeleteOrphansAsync cannot run inside an open transaction. Call it after the commit.");
 
         var foreignKeys = ReferencingForeignKeys(db.Model).ToList();
+        // The image locks keep a rewrite of lost renditions from saving new paths between the load and the
+        // delete. They are taken in id order, so two cleanups with overlapping ids cannot deadlock.
+        var locks = new List<IDisposable>();
+        try
+        {
+            foreach (var id in candidates.Order(StringComparer.Ordinal))
+                locks.Add(await backfill.LockAsync(id, cancellationToken));
+            return await DeleteOrphansLockedAsync(candidates, foreignKeys, cancellationToken);
+        }
+        finally
+        {
+            foreach (var held in locks)
+                held.Dispose();
+        }
+    }
+
+    private async Task<int> DeleteOrphansLockedAsync(List<string> candidates, List<IForeignKey> foreignKeys, CancellationToken cancellationToken)
+    {
         // The files of every image an attempt tried to delete. A later attempt deletes those files too
         // when the row is gone, as after a commit whose reply never arrived.
         var tried = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -443,8 +462,8 @@ internal sealed class ContentImageService<TContext>(
             using (await processor.WaitForDecodeSlotAsync(cancellationToken))
             {
                 decoding = true;
-                using var work = CancellationTokenSource.CreateLinkedTokenSource(backfill.Stopping);
-                work.CancelAfter(backfill.WriteTimeout);
+                using var timeout = new CancellationTokenSource(backfill.WriteTimeout, backfill.Time);
+                using var work = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, backfill.Stopping);
                 result = await processor.GenerateInSlotAsync(storedPath, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
             }
             generated.AddRange(result.Variants);

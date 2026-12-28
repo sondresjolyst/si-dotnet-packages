@@ -520,13 +520,12 @@ public class ContentImageEndpointTests
         await using var app = await TestApp.StartAsync();
         var id = await UploadAsync(app, TestImages.Png(1600, 900));
         await DeleteRenditionAsync(app, 768);
-        app.Backfill.WriteTimeout = TimeSpan.FromSeconds(1);
         var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None) };
 
         var request = app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
         await WaitUntilAsync(() => app.Processor.DecodeWaiters == 1);
         // A burst of other decodes keeps the request queued for longer than the timeout.
-        await Task.Delay(TimeSpan.FromSeconds(2));
+        app.Time.Advance(app.Backfill.WriteTimeout * 2);
         foreach (var slot in busy)
             slot.Dispose();
         var response = await request;
@@ -551,6 +550,24 @@ public class ContentImageEndpointTests
         Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
         held.Dispose();
         Assert.Equal(HttpStatusCode.NoContent, (await delete).StatusCode);
+        Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImageVariant>().CountAsync()));
+        Assert.Empty(app.Files());
+    }
+
+    [Fact]
+    public async Task The_orphan_cleanup_waits_for_a_write_of_the_renditions()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        var held = await app.Backfill.LockAsync(id, CancellationToken.None);
+
+        var cleanup = app.WithServiceAsync((images, _) => images.DeleteOrphansAsync([id]));
+        await WaitUntilAsync(() => app.Backfill.UsersOf(id) == 2);
+
+        Assert.False(cleanup.IsCompleted);
+        Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
+        held.Dispose();
+        Assert.Equal(1, await cleanup);
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImageVariant>().CountAsync()));
         Assert.Empty(app.Files());
     }

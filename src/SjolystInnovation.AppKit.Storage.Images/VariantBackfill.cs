@@ -9,7 +9,8 @@ namespace SjolystInnovation.AppKit.Storage.Images;
 /// again, so neither is decoded again on every request.
 /// </summary>
 /// <param name="lifetime">The app's lifetime. Writing renditions stops when the app stops.</param>
-internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null)
+/// <param name="time">The clock for <see cref="WriteTimeout"/>.</param>
+internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
 {
     /// <summary>The most failed images remembered. The oldest is forgotten first.</summary>
     internal const int MaxRemembered = 1024;
@@ -25,6 +26,9 @@ internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null)
 
     /// <summary>The longest that decoding and writing renditions may take once a decode slot is held.</summary>
     internal TimeSpan WriteTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>The clock for <see cref="WriteTimeout"/>.</summary>
+    internal TimeProvider Time { get; } = time ?? TimeProvider.System;
 
     /// <summary>Canceled when the app stops.</summary>
     internal CancellationToken Stopping => lifetime?.ApplicationStopping ?? CancellationToken.None;

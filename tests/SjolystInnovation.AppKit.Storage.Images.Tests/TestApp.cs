@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace SjolystInnovation.AppKit.Storage.Images.Tests;
 
@@ -167,6 +168,7 @@ public sealed class TestApp : IAsyncDisposable
 
     public string Root { get; } = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}");
     public FailingSaves Saves { get; } = new();
+    public FakeTimeProvider Time { get; } = new();
     public HttpClient Client { get; private set; } = default!;
     public FlakyStore Flaky => (FlakyStore)Store;
     public IServiceProvider Services => _host.Services;
@@ -215,6 +217,7 @@ public sealed class TestApp : IAsyncDisposable
                         if (interceptor is not null)
                             o.AddInterceptors(interceptor);
                     });
+                    s.AddSingleton<TimeProvider>(app.Time);
                     s.AddAppKitContentImages<TestDbContext>(configuration.GetSection("Storage"));
                     if (flaky)
                     {
