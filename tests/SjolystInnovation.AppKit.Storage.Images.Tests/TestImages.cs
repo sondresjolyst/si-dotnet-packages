@@ -74,6 +74,18 @@ internal static class TestImages
         return png.ToArray();
     }
 
+    /// <summary>A gray PNG with a tRNS chunk that makes one gray level transparent.</summary>
+    public static byte[] GrayPngWithTransparency(int width, int height)
+    {
+        var plain = GrayPng(width, height);
+        using var png = new MemoryStream();
+        // The signature and the IHDR chunk take the first 33 bytes.
+        png.Write(plain, 0, 33);
+        WriteChunk(png, "tRNS"u8, [0, 0]);
+        png.Write(plain, 33, plain.Length - 33);
+        return png.ToArray();
+    }
+
     private static void WriteChunk(Stream png, ReadOnlySpan<byte> type, byte[] data)
     {
         Span<byte> number = stackalloc byte[4];
@@ -358,6 +370,25 @@ internal static class TestImages
         if ((data.Length & 1) != 0)
             webp.WriteByte(0);
         return webp.ToArray();
+    }
+
+    /// <summary>
+    /// A lossless WebP of random colors and random alpha whose header says it uses no alpha, by its
+    /// alpha_is_used bit cleared.
+    /// </summary>
+    public static byte[] NoisyAlphaWebpClaimingOpaque(int width, int height)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        new Random(width * 3 + height).NextBytes(bitmap.GetPixelSpan());
+        using var pixmap = bitmap.PeekPixels();
+        using var data = pixmap.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 0))
+            ?? throw new InvalidOperationException("SkiaSharp did not encode the WebP.");
+        var webp = data.ToArray();
+        if (!webp.AsSpan(12, 4).SequenceEqual("VP8L"u8))
+            throw new InvalidOperationException("SkiaSharp wrote more than a VP8L chunk.");
+        // After the signature byte come 14 bits of width, 14 of height, then the alpha bit: bit 4 of byte 4.
+        webp[20 + 4] &= unchecked((byte)~0x10);
+        return webp;
     }
 
     /// <summary>A PNG of random colors with every pixel opaque.</summary>

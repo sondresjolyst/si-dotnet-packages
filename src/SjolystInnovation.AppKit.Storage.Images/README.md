@@ -189,7 +189,8 @@ Before it decodes an image, the package estimates from the header the most memor
 renditions take. The estimate counts the decoder's own memory, such as the coefficients of a progressive
 JPEG, the rows of an interlaced PNG, or the prefix code tables of a lossless WebP, the bitmap, and the
 WebP encoder for the largest rendition. The encoder takes the most for noisy images, and more again for
-noisy transparency, and the estimate counts that, so most images take well under their estimate. An
+noisy transparency, and the estimate counts that, so most images take well under their estimate. Only a
+JPEG, a gray or RGB PNG without a tRNS chunk, and an opaque lossy WebP count as opaque. An
 image whose estimate is over `MaxDecodeBytes` at every size it can decode at gets narrower renditions,
 down to the widest that fits. It is refused only when its decoder and bitmap alone take more, and a
 lossless WebP whose header the package cannot read is refused too. A decode waits until its estimate fits

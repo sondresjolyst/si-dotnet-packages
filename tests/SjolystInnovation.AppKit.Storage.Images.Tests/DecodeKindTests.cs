@@ -248,6 +248,18 @@ public class DecodeKindTests
     }
 
     [Fact]
+    public void A_lossless_webp_with_bytes_after_its_riff_still_counts_its_tables()
+    {
+        // The check names such a file nonstandard, and libwebp still decodes the RIFF it holds.
+        byte[] groups = [.. TestImages.ManyGroupsWebp(256, 256), .. new byte[64]];
+
+        var info = DecodeKind.Read(new MemoryStream(groups), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), groups.Length);
+
+        Assert.Equal("nonstandard WebP", info.Buffered);
+        Assert.True(info.WorkingBytes > 4096L * (5 * 256 * 4 + 568), $"The estimate is {info.WorkingBytes} bytes.");
+    }
+
+    [Fact]
     public void An_animated_webp_counts_the_tables_of_its_lossless_frames()
     {
         var animated = TestImages.AnimatedWebp(TestImages.ManyGroupsWebp(256, 256), 256, 256);
@@ -266,5 +278,37 @@ public class DecodeKindTests
         Array.Clear(cut, 25, cut.Length - 25);
 
         Assert.Equal(DecodeKind.Unbounded, Read(cut, SKEncodedImageFormat.Webp).WorkingBytes);
+    }
+
+    [Fact]
+    public void Only_a_format_that_cannot_carry_alpha_counts_as_opaque()
+    {
+        Assert.True(Read(TestImages.Jpeg(800, 600), SKEncodedImageFormat.Jpeg).Opaque);
+        Assert.True(Read(TestImages.Webp(800, 600), SKEncodedImageFormat.Webp).Opaque);
+        Assert.True(Read(TestImages.GrayPng(800, 600), SKEncodedImageFormat.Png).Opaque);
+        // A lossless WebP whose header says it uses no alpha can still hold alpha.
+        Assert.False(Read(TestImages.NoisyAlphaWebpClaimingOpaque(80, 60), SKEncodedImageFormat.Webp).Opaque);
+        Assert.False(Read(TestImages.Png(80, 60), SKEncodedImageFormat.Png).Opaque);
+        Assert.False(Read(TestImages.GrayPngWithTransparency(80, 60), SKEncodedImageFormat.Png).Opaque);
+    }
+
+    [Fact]
+    public void A_lossless_webp_read_stops_once_its_tables_are_over_the_limit()
+    {
+        var groups = TestImages.ManyGroupsWebp(1024, 1024);
+
+        var info = DecodeKind.Read(new MemoryStream(groups), SKEncodedImageFormat.Webp, new SKSizeI(1024, 1024), groups.Length, costLimit: 64 << 20);
+
+        // The full count is about 350 MiB. The read stops just over the limit, and the image is refused.
+        Assert.InRange(info.WorkingBytes, 64 << 20, 80 << 20);
+    }
+
+    [Fact]
+    public void A_lossless_webp_read_stops_when_its_token_is_canceled()
+    {
+        var groups = TestImages.ManyGroupsWebp(256, 256);
+
+        Assert.Throws<OperationCanceledException>(() =>
+            DecodeKind.Read(new MemoryStream(groups), SKEncodedImageFormat.Webp, new SKSizeI(256, 256), groups.Length, cancellationToken: new CancellationToken(canceled: true)));
     }
 }

@@ -12,6 +12,26 @@ internal static class WebpLossless
     /// <summary>The most pixels, symbols, and code lengths read from the lossless streams of one file.</summary>
     internal const long WorkLimit = 32_000_000;
 
+    /// <summary>
+    /// What one file's read may still spend: steps of work, and memory beyond which the estimate no longer
+    /// matters because the image is refused anyway. Its token stops the read.
+    /// </summary>
+    internal sealed class Budget(long costLimit, CancellationToken cancellationToken)
+    {
+        private long _work = WorkLimit;
+
+        /// <summary>The memory over which a read stops and answers more than this.</summary>
+        public long CostLimit { get; } = costLimit;
+
+        /// <summary>Takes <paramref name="steps"/> of work. False once the work runs out.</summary>
+        public bool Take(long steps)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _work -= steps;
+            return _work >= 0;
+        }
+    }
+
     private const int NumLiteralCodes = 256;
     private const int NumLengthCodes = 24;
     private const int NumDistanceCodes = 40;
@@ -37,8 +57,8 @@ internal static class WebpLossless
     /// Null when the stream cannot be read or takes too much work.
     /// </summary>
     /// <param name="chunk">The payload of the VP8L chunk, from its signature byte.</param>
-    /// <param name="work">The work left for this file, which the read takes from.</param>
-    public static long? MainImageBytes(ReadOnlySpan<byte> chunk, ref long work)
+    /// <param name="work">What the read of this file may still spend.</param>
+    public static long? MainImageBytes(ReadOnlySpan<byte> chunk, Budget work)
     {
         var reader = new BitReader(chunk);
         if (reader.Read(8) != 0x2F)
@@ -48,7 +68,7 @@ internal static class WebpLossless
         reader.Read(1);
         if (reader.Read(3) != 0 || reader.Failed)
             return null;
-        return StreamBytes(ref reader, width, height, ref work);
+        return StreamBytes(ref reader, width, height, work);
     }
 
     /// <summary>
@@ -58,15 +78,15 @@ internal static class WebpLossless
     /// <param name="stream">The ALPH payload after its header byte.</param>
     /// <param name="width">The width of the image the plane belongs to.</param>
     /// <param name="height">The height of the image the plane belongs to.</param>
-    /// <param name="work">The work left for this file, which the read takes from.</param>
-    public static long? AlphaBytes(ReadOnlySpan<byte> stream, int width, int height, ref long work)
+    /// <param name="work">What the read of this file may still spend.</param>
+    public static long? AlphaBytes(ReadOnlySpan<byte> stream, int width, int height, Budget work)
     {
         var reader = new BitReader(stream);
-        return StreamBytes(ref reader, width, height, ref work);
+        return StreamBytes(ref reader, width, height, work);
     }
 
     // DecodeImageStream at level 0: transforms, a color cache, an optional entropy image, the groups.
-    private static long? StreamBytes(ref BitReader reader, int width, int height, ref long work)
+    private static long? StreamBytes(ref BitReader reader, int width, int height, Budget work)
     {
         var scratch = new Scratch();
         long kept = 0;
@@ -84,7 +104,7 @@ internal static class WebpLossless
                 // A predictor or cross-color transform keeps its image of one pixel a tile.
                 var bits = 2 + (int)reader.Read(3);
                 int w = SubSample(xsize, bits), h = SubSample(height, bits);
-                if (SubImage(ref reader, w, h, scratch, ref work, out _) is not { } decoding)
+                if (SubImage(ref reader, w, h, scratch, work, out _) is not { } decoding)
                     return null;
                 peak = Math.Max(peak, kept + decoding);
                 kept += 4L * w * h;
@@ -94,7 +114,7 @@ internal static class WebpLossless
                 // A color-indexing transform keeps its palette, expanded to a power of two, and packs pixels.
                 var colors = (int)reader.Read(8) + 1;
                 var bits = colors > 16 ? 0 : colors > 4 ? 1 : colors > 2 ? 2 : 3;
-                if (SubImage(ref reader, colors, 1, scratch, ref work, out _) is not { } decoding)
+                if (SubImage(ref reader, colors, 1, scratch, work, out _) is not { } decoding)
                     return null;
                 peak = Math.Max(peak, kept + decoding);
                 kept += 4L << (8 >> bits);
@@ -109,7 +129,7 @@ internal static class WebpLossless
         {
             var bits = 2 + (int)reader.Read(3);
             int w = SubSample(xsize, bits), h = SubSample(height, bits);
-            if (SubImage(ref reader, w, h, scratch, ref work, out var largestGroup) is not { } decoding)
+            if (SubImage(ref reader, w, h, scratch, work, out var largestGroup) is not { } decoding)
                 return null;
             peak = Math.Max(peak, kept + decoding);
             kept += 4L * w * h;
@@ -121,14 +141,17 @@ internal static class WebpLossless
         if (reader.Failed)
             return null;
 
-        // libwebp stores every group, or with that map only the groups in use. This counts every group.
+        // libwebp stores every group, or with that map only the groups in use. This counts every group, and
+        // stops once the count is over the limit, which refuses the image whatever the rest holds.
         long tables = 0;
         for (var group = 0; group < groups; group++)
         {
+            if (kept + tables > work.CostLimit)
+                return kept + tables;
             tables += GroupRecordBytes;
             for (var j = 0; j < 5; j++)
             {
-                if (ReadCode(ref reader, Alphabet(j, cacheBits), scratch, ref work) is not { } size)
+                if (ReadCode(ref reader, Alphabet(j, cacheBits), scratch, work) is not { } size)
                     return null;
                 tables += CodeEntryBytes * size;
             }
@@ -141,12 +164,11 @@ internal static class WebpLossless
     // DecodeImageStream below level 0: a color cache, one group of prefix codes, and the pixels, which are
     // read only to find where the stream goes on. Returns the memory the image takes while it decodes,
     // and the largest group index among its literal pixels.
-    private static long? SubImage(ref BitReader reader, int width, int height, Scratch scratch, ref long work, out int largestGroup)
+    private static long? SubImage(ref BitReader reader, int width, int height, Scratch scratch, Budget work, out int largestGroup)
     {
         largestGroup = 0;
         var pixels = (long)width * height;
-        work -= pixels;
-        if (work < 0 || ReadCacheBits(ref reader) is not { } cacheBits)
+        if (!work.Take(pixels) || ReadCacheBits(ref reader) is not { } cacheBits)
             return null;
 
         var codes = new Code[5];
@@ -154,7 +176,7 @@ internal static class WebpLossless
         for (var j = 0; j < 5; j++)
         {
             var alphabet = Alphabet(j, cacheBits);
-            if (ReadCode(ref reader, alphabet, scratch, ref work) is not { } size)
+            if (ReadCode(ref reader, alphabet, scratch, work) is not { } size)
                 return null;
             codes[j] = Code.Build(scratch.Lengths, alphabet, HuffmanTableBits, size);
             tables += CodeEntryBytes * size;
@@ -221,8 +243,11 @@ internal static class WebpLossless
 
     // ReadHuffmanCode: a simple code of one or two symbols, or code lengths coded with a code of their own.
     // Leaves the lengths in scratch and returns the table size libwebp fills, or null for an invalid code.
-    private static int? ReadCode(ref BitReader reader, int alphabet, Scratch scratch, ref long work)
+    private static int? ReadCode(ref BitReader reader, int alphabet, Scratch scratch, Budget work)
     {
+        // Every code costs its alphabet: clearing the lengths and sizing the table walk through it.
+        if (!work.Take(alphabet))
+            return null;
         var lengths = scratch.Lengths;
         Array.Clear(lengths, 0, alphabet);
         if (reader.Read(1) == 1)
@@ -257,8 +282,6 @@ internal static class WebpLossless
             {
                 if (maxSymbol-- == 0)
                     break;
-                if (--work < 0)
-                    return null;
                 var length = Code.ReadSymbol(scratch.LengthBits, scratch.LengthValues, LengthsTableBits, ref reader);
                 if (length < 16)
                 {

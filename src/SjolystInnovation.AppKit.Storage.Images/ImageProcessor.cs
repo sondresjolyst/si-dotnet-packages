@@ -38,11 +38,12 @@ internal sealed record ProbeResult((int Width, int Height)? Dimensions, bool Und
 /// <param name="Refusal">Why the original is not decoded, worded for the person who uploads it.</param>
 /// <param name="Decodes">True when the original is decoded.</param>
 /// <param name="MaxRenditionWidth">The widest rendition that fits in the memory limit, below what the options make.</param>
+/// <param name="Opaque">True when the format cannot carry alpha. The image is then decoded as opaque.</param>
 internal sealed record DecodePlan(string StoredPath, SKSizeI FullSize, SKSizeI Size, SKEncodedOrigin Origin, long Cost, string? Refusal, bool Decodes,
-    int MaxRenditionWidth = int.MaxValue)
+    int MaxRenditionWidth = int.MaxValue, bool Opaque = false)
 {
-    public static DecodePlan Ready(string storedPath, SKSizeI fullSize, SKSizeI size, SKEncodedOrigin origin, long cost, int maxRenditionWidth) =>
-        new(storedPath, fullSize, size, origin, cost, null, Decodes: true, maxRenditionWidth);
+    public static DecodePlan Ready(string storedPath, SKSizeI fullSize, SKSizeI size, SKEncodedOrigin origin, long cost, int maxRenditionWidth, bool opaque) =>
+        new(storedPath, fullSize, size, origin, cost, null, Decodes: true, maxRenditionWidth, opaque);
 
     public static DecodePlan Refused(string storedPath, string refusal) =>
         new(storedPath, default, default, default, 0, refusal, Decodes: false);
@@ -211,7 +212,7 @@ internal sealed partial class ImageProcessor(
             }
             DecodeInfo kind;
             await using (var raw = await store.OpenReadAsync(storedPath, cancellationToken))
-                kind = DecodeKind.Read(raw, codec.EncodedFormat, info.Size, raw.CanSeek ? raw.Length : _options.MaxImageBytes);
+                kind = DecodeKind.Read(raw, codec.EncodedFormat, info.Size, raw.CanSeek ? raw.Length : _options.MaxImageBytes, _options.MaxDecodeBytes, cancellationToken);
             // A decoder that holds the whole image in memory is bounded by the header size, whatever the scale.
             if (kind.Buffered is not null && !FitsBitmap(info.Size))
             {
@@ -221,7 +222,8 @@ internal sealed partial class ImageProcessor(
 
             var origin = codec.EncodedOrigin;
             var quarterTurn = IsQuarterTurn(origin);
-            var opaque = info.AlphaType == SKAlphaType.Opaque;
+            // Only a format that cannot carry alpha takes the cheaper opaque figures. A header flag can lie.
+            var opaque = kind.Opaque;
             int DisplayWidth(SKSizeI size) => quarterTurn ? size.Height : size.Width;
             long Cost(SKSizeI size, int cap = int.MaxValue) => EstimateBytes(size, info.Width, origin, kind, opaque, cap);
             bool Fits(SKSizeI size) => FitsBitmap(size) && Cost(size) <= _options.MaxDecodeBytes;
@@ -238,7 +240,7 @@ internal sealed partial class ImageProcessor(
                 preferred = info.Size;
             SKSizeI? chosen = Fits(preferred) ? preferred : Smaller(codec, preferred).Cast<SKSizeI?>().FirstOrDefault(s => Fits(s!.Value));
             if (chosen is { } size)
-                return DecodePlan.Ready(storedPath, info.Size, size, origin, Cost(size), int.MaxValue);
+                return DecodePlan.Ready(storedPath, info.Size, size, origin, Cost(size), int.MaxValue, opaque);
 
             // No size fits with every rendition, so the widest renditions go. The size that keeps the widest
             // rendition wins, the larger size on a tie.
@@ -254,7 +256,7 @@ internal sealed partial class ImageProcessor(
             if (bestCap > 0)
             {
                 LogNarrowed(storedPath, info.Width, info.Height, bestCap);
-                return DecodePlan.Ready(storedPath, info.Size, best, origin, Cost(best, bestCap), bestCap);
+                return DecodePlan.Ready(storedPath, info.Size, best, origin, Cost(best, bestCap), bestCap, opaque);
             }
 
             LogTooLarge(storedPath, info.Width, info.Height);
@@ -424,7 +426,7 @@ internal sealed partial class ImageProcessor(
             if (codec.Info.Size != plan.FullSize || codec.EncodedOrigin != plan.Origin)
                 throw new InvalidOperationException("The image changed after its decode was planned.");
             origin = codec.EncodedOrigin;
-            decoded = SKBitmap.Decode(codec, new SKImageInfo(plan.Size.Width, plan.Size.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul));
+            decoded = SKBitmap.Decode(codec, new SKImageInfo(plan.Size.Width, plan.Size.Height, SKImageInfo.PlatformColorType, plan.Opaque ? SKAlphaType.Opaque : SKAlphaType.Premul));
         }
         if (decoded is null)
         {
@@ -457,7 +459,7 @@ internal sealed partial class ImageProcessor(
                 cancellationToken.ThrowIfCancellationRequested();
                 var target = width == original.Width
                     ? original
-                    : original.Resize(new SKImageInfo(width, RenditionHeight(original.Height, original.Width, width)), new SKSamplingOptions(SKCubicResampler.Mitchell));
+                    : original.Resize(new SKImageInfo(width, RenditionHeight(original.Height, original.Width, width), original.ColorType, original.AlphaType), new SKSamplingOptions(SKCubicResampler.Mitchell));
                 if (target is null)
                     continue;
                 try

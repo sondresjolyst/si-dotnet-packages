@@ -348,6 +348,28 @@ public sealed class LargeImageTests
         Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
     }
 
+    [Fact(Timeout = 120_000)]
+    public async Task A_lossless_webp_of_noisy_alpha_whose_header_claims_opaque_converts_within_its_estimate()
+    {
+        // Its header flag says opaque, but the pixels carry alpha, so the plan takes the alpha encoder figures.
+        var webp = TestImages.NoisyAlphaWebpClaimingOpaque(1500, 1500);
+        await using var app = await TestApp.StartAsync(storage: LargeUploads);
+
+        HttpResponseMessage upload;
+        long growth;
+        using (var memory = new PeakMemory())
+        {
+            upload = await app.SendAsync(HttpMethod.Post, Base, Form(webp, "claims-opaque.webp"));
+            growth = memory.Growth;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        var stored = await app.WithDbAsync(db => db.Set<ContentImage>().Select(i => i.StoredPath).SingleAsync());
+        var plan = await app.Processor.PlanAsync(stored, CancellationToken.None);
+        Assert.False(plan.Opaque);
+        Assert.True(growth < plan.Cost + 16 * MB, $"The working set grew {growth / MB} MB against an estimate of {plan.Cost / MB} MB.");
+    }
+
     [Fact(Timeout = 180_000)]
     public async Task Two_crafted_images_uploaded_at_once_convert_one_after_the_other_within_the_total()
     {
