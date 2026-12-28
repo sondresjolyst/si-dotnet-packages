@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Hosting;
+
 namespace SjolystInnovation.AppKit.Storage.Images;
 
 /// <summary>
@@ -6,7 +8,8 @@ namespace SjolystInnovation.AppKit.Storage.Images;
 /// images that would not decode, and for a few minutes the images whose renditions could not be written
 /// again, so neither is decoded again on every request.
 /// </summary>
-internal sealed class VariantBackfill
+/// <param name="lifetime">The app's lifetime. Writing renditions stops when the app stops.</param>
+internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null)
 {
     /// <summary>The most failed images remembered. The oldest is forgotten first.</summary>
     internal const int MaxRemembered = 1024;
@@ -19,6 +22,12 @@ internal sealed class VariantBackfill
 
     /// <summary>How long a failed rewrite of lost renditions waits before the next try.</summary>
     internal static readonly TimeSpan HealRetryAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>The longest that decoding and writing renditions may take once a decode slot is held.</summary>
+    internal TimeSpan WriteTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>Canceled when the app stops.</summary>
+    internal CancellationToken Stopping => lifetime?.ApplicationStopping ?? CancellationToken.None;
 
     /// <summary>The number of locks held or waited for. The lock for an image goes away when no request uses it.</summary>
     internal int LockCount

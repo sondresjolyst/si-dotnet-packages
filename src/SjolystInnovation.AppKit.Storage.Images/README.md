@@ -139,14 +139,20 @@ Every image answer has `X-Content-Type-Options: nosniff`. Answers from `GET {id}
 `GET {id}.webp` ignores `Accept` and answers every client as a browser that accepts WebP. Use it for a
 client that does not send `Accept: image/webp`, or where a URL needs a file extension.
 
-Once a request starts writing an image's renditions, the work goes on for up to two minutes even when
-the browser goes away, so the next request finds it saved.
+Once a request starts decoding an image for its renditions, the work goes on for up to two minutes
+even when the browser goes away, so the next request finds it saved. A request that goes away while it
+waits for a decode does not start one. When the app stops, the work stops and its new files are
+deleted.
 
 An image that cannot be decoded, or is over `MaxSourceDimension` or `MaxSourcePixels`, is remembered,
 so later requests do not decode or measure it again. The package remembers the last 1024 such images.
 A passing error, such as a failed write or a failed database save, deletes the new renditions again.
 After a first write the next request tries once more. After a rewrite of lost renditions the next try
-waits five minutes.
+waits five minutes. The package remembers the last 1024 such images.
+
+The per-image lock and both memories hold within one process. With more than one replica, two
+processes can write renditions for the same image at the same time. See
+[issue 235](https://github.com/sondresjolyst/si-dotnet-packages/issues/235).
 
 ## Images
 

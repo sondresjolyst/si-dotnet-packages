@@ -479,6 +479,64 @@ public class ContentImageEndpointTests
     }
 
     [Fact]
+    public async Task A_request_that_goes_away_while_waiting_for_a_decode_leaves_nothing_remembered()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 768);
+        var files = app.Files().Length;
+        var attempts = app.Processor.DecodeAttempts;
+        // Other images take both decode slots.
+        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None) };
+        using var abort = new CancellationTokenSource();
+
+        var request = app.Client.GetAsync($"{Base}/{id}.webp?w=700", abort.Token);
+        await WaitUntilAsync(() => app.Processor.DecodeWaiters == 1);
+        await abort.CancelAsync();
+        Exception? outcome;
+        try
+        {
+            outcome = await Record.ExceptionAsync(() => request.WaitAsync(TimeSpan.FromSeconds(10)));
+            await WaitUntilAsync(() => app.Backfill.UsersOf(id) == 0);
+        }
+        finally
+        {
+            foreach (var slot in busy)
+                slot.Dispose();
+        }
+
+        Assert.IsAssignableFrom<OperationCanceledException>(outcome);
+        Assert.False(app.Backfill.HealFailedRecently(id));
+        Assert.Equal(attempts, app.Processor.DecodeAttempts);
+        Assert.Equal(files, app.Files().Length);
+        var response = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
+        Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+        Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+    }
+
+    [Fact]
+    public async Task The_write_timeout_starts_once_a_decode_slot_is_held()
+    {
+        await using var app = await TestApp.StartAsync();
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 768);
+        app.Backfill.WriteTimeout = TimeSpan.FromSeconds(1);
+        var busy = new[] { await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None), await app.Processor.WaitForDecodeSlotAsync(CancellationToken.None) };
+
+        var request = app.SendAsync(HttpMethod.Get, $"{Base}/{id}.webp?w=700", roles: null);
+        await WaitUntilAsync(() => app.Processor.DecodeWaiters == 1);
+        // A burst of other decodes keeps the request queued for longer than the timeout.
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        foreach (var slot in busy)
+            slot.Dispose();
+        var response = await request;
+
+        Assert.Equal("public, max-age=31536000, immutable", response.Headers.CacheControl!.ToString());
+        Assert.Equal(768, TestImages.SizeOf(await response.Content.ReadAsByteArrayAsync()).Width);
+        Assert.False(app.Backfill.HealFailedRecently(id));
+    }
+
+    [Fact]
     public async Task A_rendition_the_store_refuses_keeps_its_row()
     {
         await using var app = await TestApp.StartAsync(flaky: true);

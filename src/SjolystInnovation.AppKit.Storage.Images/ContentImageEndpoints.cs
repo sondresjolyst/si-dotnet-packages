@@ -69,8 +69,8 @@ public static class ContentImageEndpointExtensions
 internal static class ContentImageHandlers<TContext>
     where TContext : DbContext
 {
-    // A new upload gets a new id, so an answer only changes when a lost rendition is written again at the
-    // same width.
+    // A new upload gets a new id, so an answer only changes after a rendition's file is lost. It is then
+    // written again at the same width, or its width is dropped and the URL serves the next best width.
     internal const string ImmutableCache = "public, max-age=31536000, immutable";
     // The original, or another rendition, stands in until the right rendition exists, so a browser asks
     // again within the hour.

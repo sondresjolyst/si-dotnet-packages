@@ -209,15 +209,20 @@ internal sealed class ContentImageService<TContext>(
     public async Task DeleteAsync(ContentImage image, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(image);
-        var paths = await db.Set<ContentImageVariant>()
-            .Where(v => v.ContentImageId == image.Id)
-            .Select(v => v.StoredPath)
-            .ToListAsync(cancellationToken);
-        paths.AddRange(image.Variants.Select(v => v.StoredPath));
-        paths.Add(image.StoredPath);
+        List<string> paths;
+        // The lock keeps a rewrite of lost renditions from saving new paths between the read and the delete.
+        using (await backfill.LockAsync(image.Id, cancellationToken))
+        {
+            paths = await db.Set<ContentImageVariant>()
+                .Where(v => v.ContentImageId == image.Id)
+                .Select(v => v.StoredPath)
+                .ToListAsync(cancellationToken);
+            paths.AddRange(image.Variants.Select(v => v.StoredPath));
+            paths.Add(image.StoredPath);
 
-        db.Set<ContentImage>().Remove(image);
-        await db.SaveChangesAsync(cancellationToken);
+            db.Set<ContentImage>().Remove(image);
+            await db.SaveChangesAsync(cancellationToken);
+        }
 
         // The rows are gone, so the files go too, even after a cancel.
         foreach (var path in paths.Distinct())
@@ -395,16 +400,15 @@ internal sealed class ContentImageService<TContext>(
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>The longest that writing renditions may take once it has started.</summary>
-    internal static readonly TimeSpan WriteTimeout = TimeSpan.FromMinutes(2);
-
     /// <summary>
     /// Gets an image's renditions and writes them first when it has none, as for images uploaded before
     /// renditions existed. With <paramref name="heal"/> set, the renditions whose files are gone are written
     /// again, and such a rendition is dropped when its width is no longer made. An image that failed to
     /// decode before is not tried again, and a failed rewrite waits <see cref="VariantBackfill.HealRetryAfter"/>.
-    /// Only the wait for the image's lock follows <paramref name="cancellationToken"/>. Once the lock is
-    /// held, the work finishes within <see cref="WriteTimeout"/> even when the request goes away.
+    /// The waits for the image's lock and for a decode slot follow <paramref name="cancellationToken"/>. Once
+    /// the slot is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
+    /// request goes away, and it stops when the app stops. The rows are saved without a token, so a save that
+    /// went through is never undone by deleting its files.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
         DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
@@ -413,14 +417,13 @@ internal sealed class ContentImageService<TContext>(
         if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
             return [];
         using var _ = await backfill.LockAsync(imageId, cancellationToken);
-        using var timeout = new CancellationTokenSource(WriteTimeout);
-        var token = timeout.Token;
         var generated = new List<GeneratedVariant>();
         var rows = new List<ContentImageVariant>();
         List<ContentImageVariant> existing = [];
+        var decoding = false;
         try
         {
-            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(token);
+            existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
             // A request that waited for the lock does not try again what the request before it just failed.
             if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
                 return existing;
@@ -429,14 +432,21 @@ internal sealed class ContentImageService<TContext>(
             {
                 foreach (var row in existing)
                 {
-                    if (!await store.ExistsAsync(row.StoredPath, token))
+                    if (!await store.ExistsAsync(row.StoredPath, cancellationToken))
                         missing.Add(row);
                 }
             }
             if (existing.Count > 0 && missing.Count == 0)
                 return existing;
 
-            var result = await processor.GenerateWebpVariantsAsync(storedPath, token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
+            VariantResult result;
+            using (await processor.WaitForDecodeSlotAsync(cancellationToken))
+            {
+                decoding = true;
+                using var work = CancellationTokenSource.CreateLinkedTokenSource(backfill.Stopping);
+                work.CancelAfter(backfill.WriteTimeout);
+                result = await processor.GenerateInSlotAsync(storedPath, work.Token, existing.Count == 0 ? null : missing.Select(m => m.Width).ToList());
+            }
             generated.AddRange(result.Variants);
             if (existing.Count == 0)
             {
@@ -449,7 +459,7 @@ internal sealed class ContentImageService<TContext>(
                 }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                await db.SaveChangesAsync(token);
+                await db.SaveChangesAsync(CancellationToken.None);
                 return rows;
             }
 
@@ -473,7 +483,7 @@ internal sealed class ContentImageService<TContext>(
                 else
                     failed = true;
             }
-            await db.SaveChangesAsync(token);
+            await db.SaveChangesAsync(CancellationToken.None);
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -490,7 +500,10 @@ internal sealed class ContentImageService<TContext>(
                 db.Entry(row).State = EntityState.Detached;
             foreach (var variant in generated)
                 await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
-            if (heal)
+            // A request that went away before its decode started tried nothing, so nothing is remembered.
+            if (!decoding && cancellationToken.IsCancellationRequested)
+                throw;
+            if (heal && decoding)
                 backfill.RememberHealFailure(imageId);
             return [];
         }

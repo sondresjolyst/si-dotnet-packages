@@ -33,6 +33,10 @@ internal sealed partial class ImageProcessor(
     private readonly SemaphoreSlim _decodes = new(options.Value.MaxConcurrentDecodes, options.Value.MaxConcurrentDecodes);
     private int _decodeAttempts;
     private int _probeAttempts;
+    private int _decodeWaiters;
+
+    /// <summary>The number of requests waiting for a decode slot.</summary>
+    internal int DecodeWaiters => Volatile.Read(ref _decodeWaiters);
 
     /// <summary>The number of times <see cref="GenerateWebpVariantsAsync"/> opened a file to decode it.</summary>
     internal int DecodeAttempts => Volatile.Read(ref _decodeAttempts);
@@ -82,7 +86,28 @@ internal sealed partial class ImageProcessor(
     /// <exception cref="OperationCanceledException">When <paramref name="cancellationToken"/> is canceled. No renditions stay behind.</exception>
     public async Task<VariantResult> GenerateWebpVariantsAsync(string storedPath, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
     {
-        await _decodes.WaitAsync(cancellationToken);
+        using var _ = await WaitForDecodeSlotAsync(cancellationToken);
+        return await GenerateInSlotAsync(storedPath, cancellationToken, only);
+    }
+
+    /// <summary>Waits for one of the <see cref="AppKitContentImagesOptions.MaxConcurrentDecodes"/> decode slots. Dispose the result to free it.</summary>
+    internal async Task<IDisposable> WaitForDecodeSlotAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _decodeWaiters);
+        try
+        {
+            await _decodes.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _decodeWaiters);
+        }
+        return new Slot(_decodes);
+    }
+
+    /// <summary>Does the work of <see cref="GenerateWebpVariantsAsync"/> in a slot from <see cref="WaitForDecodeSlotAsync"/>.</summary>
+    internal async Task<VariantResult> GenerateInSlotAsync(string storedPath, CancellationToken cancellationToken, IReadOnlyCollection<int>? only = null)
+    {
         try
         {
             Interlocked.Increment(ref _decodeAttempts);
@@ -99,9 +124,16 @@ internal sealed partial class ImageProcessor(
             LogGenerateFailed(ex, storedPath);
             return new VariantResult([], Undecodable: false, []);
         }
-        finally
+    }
+
+    private sealed class Slot(SemaphoreSlim semaphore) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
         {
-            _decodes.Release();
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+                semaphore.Release();
         }
     }
 
