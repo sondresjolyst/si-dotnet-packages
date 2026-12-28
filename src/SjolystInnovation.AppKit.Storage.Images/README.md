@@ -172,7 +172,8 @@ is over `MaxSourceDimension` or `MaxSourcePixels`. A 200 megapixel phone photo d
 its size. Other images keep their full size in memory while they decode, whatever the scale: PNG, GIF,
 progressive or multi-scan JPEG, and lossless, transparent, or animated WebP. The package reads which
 kind an upload is from its bytes, and refuses one of these over `MaxSourceDimension` or
-`MaxSourcePixels`. An animated GIF gets renditions of its first frame.
+`MaxSourcePixels`. A JPEG or WebP file with any irregular structure, such as stray bytes between JPEG
+segments or a RIFF size that does not match the file, counts as one of these. An animated GIF gets renditions of its first frame.
 
 Dimensions and renditions follow the EXIF orientation, all eight of them, so a portrait photo from a
 phone is stored as portrait. Widths count as displayed, so a phone photo taken upright still gets a
