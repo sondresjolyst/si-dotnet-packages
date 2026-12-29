@@ -95,7 +95,7 @@ public sealed class ReviewFixTests : IDisposable
         Assert.True(result.Undecodable);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public async Task Decodes_wait_for_a_free_slot()
     {
         var original = (await Real.SaveAsync(new MemoryStream(TestImages.Png(800, 400)), "a.png")).StoredPath;
@@ -129,7 +129,7 @@ public sealed class ReviewFixTests : IDisposable
         var refused = await Assert.ThrowsAsync<AppKitFileRefusedException>(() =>
             app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(400, 400)), "big.png", "u1")));
 
-        Assert.Equal("The image exceeds the 100000 pixel limit for PNG files.", refused.Message);
+        Assert.Equal("The image exceeds the 100000 pixel limit for PNG files. Save it as a standard JPEG, or make it smaller, and try again.", refused.Message);
         Assert.Empty(app.Files());
         Assert.Equal(0, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
     }
