@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.4...SjolystInnovation.AppKit.Storage.Images-v2.1.0) (2026-12-29)
+
+
+### Features
+
+* **storage-images:** give every stored image webp renditions ([#239](https://github.com/sondresjolyst/si-dotnet-packages/issues/239)) ([5d2fde3](https://github.com/sondresjolyst/si-dotnet-packages/commit/5d2fde371dc0e11e68a4c9559b0cfdc968a57443))
+* **storage-images:** serve the webp rendition at {id}.webp ([#234](https://github.com/sondresjolyst/si-dotnet-packages/issues/234)) ([d216955](https://github.com/sondresjolyst/si-dotnet-packages/commit/d21695576b4c70e8b093c11c943295c2741567c5))
+
+
+### Bug Fixes
+
+* **storage-images:** bound decode memory with an estimated byte budget ([#240](https://github.com/sondresjolyst/si-dotnet-packages/issues/240)) ([2f4ee16](https://github.com/sondresjolyst/si-dotnet-packages/commit/2f4ee1696936f307cca27db193595e3ac5004a66))
+* **storage-images:** write a rendition again when its file is gone ([#236](https://github.com/sondresjolyst/si-dotnet-packages/issues/236)) ([4d59414](https://github.com/sondresjolyst/si-dotnet-packages/commit/4d59414f171f38c8be8b68c9773e7535679e11bf))
+
 ## [2.0.4](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.3...SjolystInnovation.AppKit.Storage.Images-v2.0.4) (2026-12-23)
 
 
