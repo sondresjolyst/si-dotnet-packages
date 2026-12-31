@@ -336,4 +336,20 @@ public sealed class DecodeBudgetTests : IDisposable
             Assert.Equal(expected.ToArray(), await ReadAsync(rendition.StoredPath));
         }
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task Renditions_are_encoded_at_the_configured_quality()
+    {
+        using var photo = Noise(300, 200, opaque: true);
+        var (processor, path) = await StoreAsync(TestImages.Encode(photo, SKEncodedImageFormat.Png), "photo.png", new AppKitContentImagesOptions { Quality = 30 });
+
+        var rendition = Assert.Single((await processor.GenerateWebpVariantsAsync(path, CancellationToken.None)).Variants);
+
+        using var image = SKImage.FromBitmap(photo);
+        using var atQuality = image.Encode(SKEncodedImageFormat.Webp, 30);
+        using var atDefault = image.Encode(SKEncodedImageFormat.Webp, 80);
+        var stored = await ReadAsync(rendition.StoredPath);
+        Assert.Equal(atQuality.ToArray(), stored);
+        Assert.NotEqual(atDefault.ToArray(), stored);
+    }
 }

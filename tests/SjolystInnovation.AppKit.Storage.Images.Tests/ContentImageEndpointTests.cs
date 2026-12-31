@@ -439,6 +439,31 @@ public class ContentImageEndpointTests
     }
 
     [Fact]
+    public async Task A_failed_rewrite_is_tried_again_once_the_retry_window_has_passed()
+    {
+        await using var app = await TestApp.StartAsync(flaky: true);
+        var id = await UploadAsync(app, TestImages.Png(1600, 900));
+        await DeleteRenditionAsync(app, 768);
+        var files = app.Files().Length;
+        app.Flaky.FailWrites = true;
+        await AssertStandInAsync(await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp"));
+        app.Flaky.FailWrites = false;
+        var attempts = app.Processor.DecodeAttempts;
+
+        app.Time.Advance(VariantBackfill.HealRetryAfter - TimeSpan.FromSeconds(1));
+        await AssertStandInAsync(await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp"));
+        Assert.Equal(attempts, app.Processor.DecodeAttempts);
+
+        app.Time.Advance(TimeSpan.FromSeconds(1));
+        var healed = await app.SendAsync(HttpMethod.Get, $"{Base}/{id}?w=700", roles: null, accept: "image/webp");
+
+        Assert.Equal("public, max-age=31536000, immutable", healed.Headers.CacheControl!.ToString());
+        Assert.Equal(768, TestImages.SizeOf(await healed.Content.ReadAsByteArrayAsync()).Width);
+        Assert.Equal(attempts + 1, app.Processor.DecodeAttempts);
+        Assert.Equal(files + 1, app.Files().Length);
+    }
+
+    [Fact]
     public async Task Requests_that_waited_for_a_failed_rewrite_do_not_try_it_again()
     {
         await using var app = await TestApp.StartAsync(file: true, flaky: true);
