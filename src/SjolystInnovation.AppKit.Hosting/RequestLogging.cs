@@ -60,7 +60,7 @@ public sealed class AppKitRequestLoggingOptions
     /// <summary>
     /// The parts of query parameter names whose values are redacted when <see cref="LogQueryString"/> is on.
     /// A parameter is redacted when its name contains an entry, ignoring case. Defaults to <c>token</c>,
-    /// <c>password</c>, <c>secret</c>, <c>code</c>, <c>key</c>, <c>signature</c>, <c>sig</c>, and <c>email</c>.
+    /// <c>password</c>, <c>secret</c>, <c>code</c>, <c>key</c>, <c>sig</c>, and <c>email</c>.
     /// </summary>
     public ISet<string> SensitiveQueryParameters { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -69,7 +69,6 @@ public sealed class AppKitRequestLoggingOptions
         "secret",
         "code",
         "key",
-        "signature",
         "sig",
         "email",
     };

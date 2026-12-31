@@ -214,7 +214,7 @@ app.UseAppKitRequestLogging(o =>
 | `SensitiveHeaders` | `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key`, `Idempotency-Key` | Headers that are never logged, ignoring case. |
 | `SensitiveHeaderParts` | `token`, `auth`, `secret`, `session`, `signature`, `csrf`, `xsrf`, `cookie`, `key`, `password` | Parts of header names whose values are redacted, ignoring case. |
 | `LogQueryString` | `false` | Whether the query string is logged, redacted, with the path. |
-| `SensitiveQueryParameters` | `token`, `password`, `secret`, `code`, `key`, `signature`, `sig`, `email` | Parts of parameter names whose values are redacted, ignoring case. `token` also covers `access_token` and `refresh_token`. |
+| `SensitiveQueryParameters` | `token`, `password`, `secret`, `code`, `key`, `sig`, `email` | Parts of parameter names whose values are redacted, ignoring case. `token` also covers `access_token` and `refresh_token`. |
 
 Each set starts with its defaults, so `Add` extends the list and `Remove` or `Clear` shrinks it.
 
