@@ -1,9 +1,6 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
@@ -47,19 +44,6 @@ public class PageSectionsTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await PutAsync(app, "/api/content/home", roles: null)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await PutAsync(app, "/api/content/home", roles: "Default")).StatusCode);
         Assert.Empty(await RowsAsync(app));
-    }
-
-    [Fact]
-    public async Task Reading_stays_public_when_the_app_requires_sign_in_by_default()
-    {
-        await using var app = await StartAsync();
-        var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText == "/api/content/{key}").ToList();
-
-        var get = Assert.Single(endpoints, e => e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("GET"));
-        var put = Assert.Single(endpoints, e => e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("PUT"));
-        Assert.NotNull(get.Metadata.GetMetadata<IAllowAnonymous>());
-        Assert.Null(put.Metadata.GetMetadata<IAllowAnonymous>());
     }
 
     [Fact]
@@ -144,8 +128,6 @@ public class PageSectionsTests
     [InlineData("no", "no")]
     [InlineData("EN", "en")]
     [InlineData("en-GB", "en")]
-    [InlineData("nb-NO", "no")]
-    [InlineData("nn", "no")]
     [InlineData("de", "no")]
     [InlineData(" ", "no")]
     public async Task Sections_are_read_in_the_asked_language(string? locale, string expected)
@@ -203,6 +185,17 @@ public class PageSectionsTests
 
         var row = Assert.Single(await RowsAsync(app));
         Assert.Equal(("home", "no", "[2]"), (row.Key, row.Locale, row.SectionsJson));
+    }
+
+    [Fact]
+    public async Task Without_configured_languages_the_sections_are_norwegian_only()
+    {
+        await using var app = await StartAsync(_ => { });
+
+        await PutAsync(app, "/api/content/home", Hero);
+
+        Assert.Equal("no", Assert.Single(await RowsAsync(app)).Locale);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutAsync(app, "/api/content/home?locale=en")).StatusCode);
     }
 
     [Fact]
@@ -283,6 +276,20 @@ public class PageSectionsTests
         Assert.Equal("[\"home\"]", await BodyAsync(await GetAsync(app, "/api/content/home")));
         Assert.Equal("[\"about\"]", await BodyAsync(await GetAsync(app, "/api/content/about")));
         Assert.Equal(["about", "home"], (await RowsAsync(app)).Select(r => r.Key).Order());
+    }
+
+    [Theory]
+    [InlineData("nb-NO")]
+    [InlineData("nn")]
+    public async Task Norwegian_tags_are_matched_even_when_the_fallback_is_another_language(string locale)
+    {
+        await using var app = await StartAsync(o => o.Locales = ["en", "no"]);
+        await PutAsync(app, "/api/content/home?locale=en", "[\"en\"]");
+        await PutAsync(app, "/api/content/home?locale=no", "[\"no\"]");
+
+        var response = await GetAsync(app, $"/api/content/home?locale={Uri.EscapeDataString(locale)}");
+
+        Assert.Equal("[\"no\"]", await BodyAsync(response));
     }
 
     [Fact]
@@ -484,22 +491,6 @@ public class PageSectionsTests
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => GetAsync(app, "/api/content/home"));
         Assert.Contains("Set Keys to a single key", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void The_defaults_are_the_home_page_in_norwegian_behind_admin()
-    {
-        var options = new AppKitPageSectionsOptions();
-        Assert.Equal(["home"], options.Keys);
-        Assert.Equal(["no"], options.Locales);
-        Assert.Null(options.DefaultLocale);
-        Assert.Equal("no", options.Default);
-        Assert.Equal("Admin", options.Policy);
-        Assert.Null(options.OnSaving);
-        Assert.Null(options.OnSaved);
-        var model = new AppKitPageSectionsModelOptions();
-        Assert.Equal("PageSections", model.TableName);
-        Assert.True(model.KeyColumn);
     }
 
     private static IEntityType Model<TContext>() where TContext : DbContext

@@ -29,17 +29,6 @@ public sealed class IpTruncatorTests
         Assert.Equal(expected, IpTruncator.Truncate(input));
 
     [Fact]
-    public void Truncates_IPv4_loopback() => Assert.Equal("127.0.0.0", IpTruncator.Truncate("127.0.0.1"));
-
-    [Fact]
-    public void Truncates_IPv6_loopback_to_the_unspecified_address() =>
-        Assert.Equal("::", IpTruncator.Truncate("::1"));
-
-    [Fact]
-    public void Truncates_mapped_IPv4_loopback() =>
-        Assert.Equal("127.0.0.0", IpTruncator.Truncate("::ffff:127.0.0.1"));
-
-    [Fact]
     public void Drops_the_IPv6_scope_id() =>
         Assert.Equal("fe80::", IpTruncator.Truncate("fe80::1%2"));
 

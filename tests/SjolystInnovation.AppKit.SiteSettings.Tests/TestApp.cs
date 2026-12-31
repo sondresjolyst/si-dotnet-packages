@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -103,6 +104,8 @@ public sealed class TestApp : IAsyncDisposable
                     s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
                     s.AddAuthorization(o =>
                     {
+                        // Requires a sign-in by default, as the apps do, so only endpoints that allow anonymous callers answer without one.
+                        o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
                         o.AddPolicy("Admin", p => p.RequireRole("Admin"));
                         o.AddPolicy("Owner", p => p.RequireRole("Owner"));
                     });

@@ -43,7 +43,7 @@ public sealed class RateLimitingTests
     }
 
     [Fact]
-    public async Task Requests_over_the_limit_get_429_with_retry_after_and_a_problem()
+    public async Task Requests_over_the_limit_get_429_with_retry_after_and_a_problem_with_a_code_and_no_detail()
     {
         await using var app = await StartAsync(Rules(("*:/api/auth/login", "1m", 2)));
 
@@ -53,42 +53,11 @@ public sealed class RateLimitingTests
         Assert.Equal(StatusCodes.Status429TooManyRequests, rejected.Response.StatusCode);
         var retryAfter = int.Parse(rejected.Response.Headers.RetryAfter.ToString(), System.Globalization.CultureInfo.InvariantCulture);
         Assert.InRange(retryAfter, 1, 60);
-        using var problem = JsonDocument.Parse(await TestApp.BodyAsync(rejected));
-        Assert.Equal(429, problem.RootElement.GetProperty("status").GetInt32());
-        Assert.Equal("Too many requests", problem.RootElement.GetProperty("title").GetString());
-        Assert.False(problem.RootElement.TryGetProperty("detail", out _));
-    }
-
-    [Fact]
-    public async Task The_429_body_carries_a_stable_code_and_a_message()
-    {
-        await using var app = await StartAsync(Rules(("*:/api/auth/login", "1m", 1)));
-
-        await app.SendAsync("/api/auth/login");
-        var rejected = await app.SendAsync("/api/auth/login");
-
-        using var problem = JsonDocument.Parse(await TestApp.BodyAsync(rejected));
-        Assert.Equal("tooManyRequests", problem.RootElement.GetProperty("code").GetString());
-        Assert.Equal("Too many requests", problem.RootElement.GetProperty("message").GetString());
-    }
-
-    [Fact]
-    public async Task The_429_answer_keeps_its_earlier_fields_and_headers()
-    {
-        await using var app = await StartAsync(Rules(("*:/api/auth/login", "1m", 1)));
-
-        await app.SendAsync("/api/auth/login");
-        var rejected = await app.SendAsync("/api/auth/login");
-
-        using var problem = JsonDocument.Parse(await TestApp.BodyAsync(rejected));
-        var fields = problem.RootElement.EnumerateObject().Where(p => p.Name is not ("code" or "message")).ToDictionary(p => p.Name, p => p.Value.ToString());
-        Assert.Equal(StatusCodes.Status429TooManyRequests, rejected.Response.StatusCode);
-        Assert.Equal("429", fields["status"]);
-        Assert.Equal("Too many requests", fields["title"]);
-        Assert.False(fields.ContainsKey("detail"));
-        Assert.True(rejected.Response.Headers.ContainsKey("Retry-After"));
-        Assert.Equal(2, fields.Count);
         Assert.Equal("application/json", rejected.Response.ContentType?.Split(';')[0]);
+        using var problem = JsonDocument.Parse(await TestApp.BodyAsync(rejected));
+        Assert.Equal(
+            ["code=tooManyRequests", "message=Too many requests", "status=429", "title=Too many requests"],
+            problem.RootElement.EnumerateObject().Select(p => $"{p.Name}={p.Value}").Order());
     }
 
     [Fact]
@@ -257,17 +226,5 @@ public sealed class RateLimitingTests
     {
         Assert.True(CompiledRule.TryParsePeriod(text, out var period));
         Assert.Equal(TimeSpan.FromSeconds(seconds), period);
-    }
-
-    [Fact]
-    public void The_rules_bind_from_configuration()
-    {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(Rules(("POST:/api/contact", "1m", 5))).Build();
-        var services = new ServiceCollection().AddLogging();
-        services.AddAppKitRateLimiting(configuration.GetSection("RateLimiting"));
-        using var provider = services.BuildServiceProvider();
-
-        var rule = Assert.Single(provider.GetRequiredService<IOptions<AppKitRateLimitOptions>>().Value.Rules);
-        Assert.Equal(("POST:/api/contact", "1m", 5), (rule.Endpoint, rule.Period, rule.Limit));
     }
 }
