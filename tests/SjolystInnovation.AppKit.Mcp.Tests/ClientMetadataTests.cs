@@ -4,6 +4,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Mcp.Tests;
@@ -61,7 +62,7 @@ public class ClientMetadataTests
 
     private static CimdClientResolver Resolver(
         HttpMessageHandler handler, AppKitMcpOptions? options = null, CimdCache? cache = null) =>
-        new(new StubFactory(handler), cache ?? new CimdCache(),
+        new(new StubFactory(handler), cache ?? new CimdCache(TimeProvider.System),
             Microsoft.Extensions.Options.Options.Create(options ?? Options()),
             NullLogger<CimdClientResolver>.Instance);
 
@@ -85,7 +86,7 @@ public class ClientMetadataTests
     public async Task Fetches_with_the_named_client()
     {
         var factory = new StubFactory(Json(Doc()));
-        var resolver = new CimdClientResolver(factory, new CimdCache(),
+        var resolver = new CimdClientResolver(factory, new CimdCache(TimeProvider.System),
             Microsoft.Extensions.Options.Options.Create(Options()), NullLogger<CimdClientResolver>.Instance);
 
         await resolver.ResolveAsync(ClientId, CancellationToken.None);
@@ -423,9 +424,38 @@ public class ClientMetadataTests
     }
 
     [Fact]
+    public Task A_valid_client_is_cached_for_its_lifetime() =>
+        AssertCachedFor(HttpStatusCode.OK, CimdClientResolver.CacheDuration);
+
+    [Fact]
+    public Task A_refusal_is_cached_for_its_lifetime() =>
+        AssertCachedFor(HttpStatusCode.NotFound, CimdClientResolver.FailureCacheDuration);
+
+    [Fact]
+    public Task An_unavailable_result_is_cached_for_its_lifetime() =>
+        AssertCachedFor(HttpStatusCode.ServiceUnavailable, CimdClientResolver.UnavailableCacheDuration);
+
+    private static async Task AssertCachedFor(HttpStatusCode status, TimeSpan lifetime)
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var cache = new CimdCache(time);
+        var handler = Json(Doc(), status);
+        var resolver = Resolver(handler, cache: cache);
+
+        await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        time.Advance(lifetime - TimeSpan.FromSeconds(1));
+        await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        Assert.Equal(1, handler.Calls);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await resolver.ResolveAsync(ClientId, CancellationToken.None);
+        Assert.Equal(2, handler.Calls);
+    }
+
+    [Fact]
     public async Task The_cache_stays_bounded_under_many_failing_client_ids()
     {
-        using var cache = new CimdCache(sizeLimit: 10);
+        using var cache = new CimdCache(TimeProvider.System, sizeLimit: 10);
         var handler = new StubHandler((r, _) => Task.FromResult(
             r.RequestUri == new Uri(ClientId)
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Doc()) }
