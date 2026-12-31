@@ -19,11 +19,15 @@
   ],
   "packageRules": [
     {
-      "description": "Our own releases need no waiting period. The build type keeps release-please from making a release for a baseline move",
+      "description": "Our own releases need no waiting period, and pack in CI checks each move. The build type keeps release-please from making a release for a baseline move",
       "matchDepTypes": [
         "package-validation-baseline"
       ],
-      "minimumReleaseAge": null,
+      "schedule": [
+        "at any time"
+      ],
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
       "groupName": "package validation baselines",
       "semanticCommitType": "build",
       "semanticCommitScope": "packages"
