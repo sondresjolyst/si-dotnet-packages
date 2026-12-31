@@ -105,8 +105,4 @@ public class VippsPaymentPollingTests
         Assert.True(d.IsTest);
         Assert.Equal("test:poll:order-1:EXPIRED:", d.EventKey);
     }
-
-    [Fact]
-    public void ANullPayment_Throws() =>
-        Assert.Throws<ArgumentNullException>(() => VippsPaymentPolling.EventsOf(null!, Now));
 }

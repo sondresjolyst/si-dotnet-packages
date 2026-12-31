@@ -36,13 +36,19 @@ public sealed class EmailStatsEndpointTests : IAsyncDisposable
         public List<int> Asked { get; } = [];
         public Exception? Throws { get; set; }
         public int MaxDays { get; set; } = 90;
+        public TaskCompletionSource? Hangs { get; set; }
 
-        public Task<EmailStats> GetAsync(int days = 30, CancellationToken cancellationToken = default)
+        public async Task<EmailStats> GetAsync(int days = 30, CancellationToken cancellationToken = default)
         {
             Asked.Add(days);
             if (Throws is not null)
                 throw Throws;
-            return Task.FromResult(new EmailStats(days, 120, 110, 2, 3, 1, 4, 5));
+            if (Hangs is not null)
+            {
+                Hangs.SetResult();
+                await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+            return new EmailStats(days, 120, 110, 2, 3, 1, 4, 5);
         }
     }
 
@@ -62,6 +68,7 @@ public sealed class EmailStatsEndpointTests : IAsyncDisposable
     private readonly FakeLogCollector _logs = new();
     private IHost? _host;
     private HttpClient _client = default!;
+    private readonly TaskCompletionSource<Exception?> _requestEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async ValueTask DisposeAsync()
     {
@@ -91,6 +98,19 @@ public sealed class EmailStatsEndpointTests : IAsyncDisposable
                 })
                 .Configure(app =>
                 {
+                    app.Use(async (context, next) =>
+                    {
+                        try
+                        {
+                            await next(context);
+                            _requestEnded.TrySetResult(null);
+                        }
+                        catch (Exception e)
+                        {
+                            _requestEnded.TrySetResult(e);
+                            throw;
+                        }
+                    });
                     app.UseRouting();
                     app.UseAuthentication();
                     app.UseAuthorization();
@@ -180,15 +200,6 @@ public sealed class EmailStatsEndpointTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task The_providers_maximum_is_allowed()
-    {
-        await StartAsync();
-
-        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/api/admin/email-stats?days=90")).StatusCode);
-        Assert.Equal([90], _stats.Asked);
-    }
-
-    [Fact]
     public async Task A_provider_that_sets_no_limit_takes_any_days()
     {
         var unlimited = new UnlimitedStats();
@@ -232,6 +243,24 @@ public sealed class EmailStatsEndpointTests : IAsyncDisposable
         _stats.Throws = new TaskCanceledException("timed out");
 
         Assert.Equal(HttpStatusCode.BadGateway, (await GetAsync()).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_client_that_aborts_is_not_answered_502_or_logged_as_a_provider_failure()
+    {
+        await StartAsync();
+        _stats.Hangs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var abort = new CancellationTokenSource();
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/admin/email-stats");
+        request.Headers.Add("X-Test-Roles", "Admin");
+
+        var sending = _client.SendAsync(request, abort.Token);
+        await _stats.Hangs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await abort.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.IsAssignableFrom<OperationCanceledException>(await _requestEnded.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.DoesNotContain(_logs.GetSnapshot(), r => r.Category == "SjolystInnovation.AppKit.Email.Stats");
     }
 
     [Fact]

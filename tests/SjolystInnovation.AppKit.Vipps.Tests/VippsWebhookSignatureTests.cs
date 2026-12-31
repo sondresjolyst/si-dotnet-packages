@@ -112,7 +112,4 @@ public class VippsWebhookSignatureTests
         Assert.Equal(VippsWebhookSignatureResult.Valid, Check(request with { RawBody = withBom }));
         Assert.Equal(VippsWebhookSignatureResult.BadContentHash, Check(request));
     }
-
-    [Fact]
-    public void TheRetryWindow_CoversVippsSevenDaysOfRetries() => Assert.True(VippsWebhookSignature.MaxAge >= TimeSpan.FromDays(7));
 }

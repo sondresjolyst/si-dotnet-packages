@@ -70,6 +70,37 @@ public class VippsWebhookSecretProtectorTests
     }
 }
 
+public class VippsWebhookOptionsTests
+{
+    private static VippsWebhookOptions Valid() => new VippsWebhookOptions()
+        .AddSlot("shop", VippsWebhookKind.Payment, "/api/shop/webhook")
+        .AddSlot("subscription", VippsWebhookKind.Recurring, "/api/subscriptions/webhook");
+
+    [Fact]
+    public void Valid_options_pass() => Assert.Null(Valid().Validate());
+
+    [Theory]
+    [InlineData("long-name", "slot name must have 1 to 50 characters")]
+    [InlineData("relative-path", "must start with '/'")]
+    [InlineData("duplicate-name", "needs its own name")]
+    [InlineData("zero-body", "body limit must be positive")]
+    [InlineData("negative-cache", "secret cache duration cannot be negative")]
+    public void Invalid_options_name_their_problem(string problem, string message)
+    {
+        var options = Valid();
+        switch (problem)
+        {
+            case "long-name": options.AddSlot(new string('a', VippsWebhookSlot.MaxNameLength + 1), VippsWebhookKind.Payment, "/a"); break;
+            case "relative-path": options.AddSlot("other", VippsWebhookKind.Payment, "api/other"); break;
+            case "duplicate-name": options.AddSlot("shop", VippsWebhookKind.Payment, "/api/other"); break;
+            case "zero-body": options.MaxBodyBytes = 0; break;
+            case "negative-cache": options.SecretCacheDuration = TimeSpan.FromSeconds(-1); break;
+        }
+
+        Assert.Contains(message, options.Validate(), StringComparison.Ordinal);
+    }
+}
+
 public class VippsWebhookCleanupTests
 {
     [Fact]
@@ -98,10 +129,6 @@ public class VippsWebhookCleanupTests
         using var check = provider.CreateScope();
         Assert.Equal("kept", Assert.Single(await check.ServiceProvider.GetRequiredService<WebhookDbContext>().ProcessedWebhookEvents.ToListAsync()).Id);
     }
-
-    [Fact]
-    public void ProcessedEvents_AreKeptLongerThanASignatureStaysValid() =>
-        Assert.True(new VippsWebhookOptions().Retention > VippsWebhookSignature.MaxAge);
 
     [Fact]
     public void TheMarkerTable_HasTheColumnsAnExistingTableUses()

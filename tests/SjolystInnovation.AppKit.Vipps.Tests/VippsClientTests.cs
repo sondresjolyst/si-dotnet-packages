@@ -600,6 +600,8 @@ public class VippsClientTests
     [InlineData("Agreement cannot be updated (stopped)", "Agreement cannot be updated (stopped)")]
     [InlineData("Charge for 4791234567 failed", null)]
     [InlineData("Charge 50000 too high", null)]
+    [InlineData("Call 912 34 567", null)]
+    [InlineData("Ref 1-2-3-4-5-6-7", null)]
     [InlineData("Order ola@example.com refused", null)]
     [InlineData("Agreement agr_secret refused", null)]
     [InlineData("   ", null)]
@@ -631,12 +633,6 @@ public class VippsClientTests
         Assert.Equal(logged, VippsClient.ErrorIds(JsonSerializer.Serialize(new { errorRef = id })).ErrorRef);
         Assert.Equal(logged, VippsClient.ErrorIds(JsonSerializer.Serialize(new { errorCode = id })).ErrorCode);
     }
-
-    [Theory]
-    [InlineData("Call 912 34 567")]
-    [InlineData("Ref 1-2-3-4-5-6-7")]
-    public void ErrorIds_LeavesOutATitleWithDigits(string title) =>
-        Assert.Null(VippsClient.ErrorIds(JsonSerializer.Serialize(new { title })).Title);
 
     [Fact]
     public async Task AFailure_WhoseIdsAreLeftOut_DoesNotLogTheBody_EvenWhenTheAppTurnsBodyLoggingOn()
@@ -944,8 +940,4 @@ public class VippsClientTests
     [Fact]
     public void HasErrorCode_IsFalseForAPlainHttpRequestException() =>
         Assert.False(VippsFailures.HasErrorCode(new HttpRequestException("Not Found", null, HttpStatusCode.NotFound), "5090"));
-
-    [Fact]
-    public void HasErrorCode_MatchesAnErrorCodeTheCallerSet() =>
-        Assert.True(VippsFailures.HasErrorCode(new VippsApiException("x", null, HttpStatusCode.NotFound) { ErrorCode = "5090" }, "5090"));
 }

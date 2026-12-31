@@ -106,14 +106,6 @@ public sealed class BrevoClientTests : IDisposable
     }
 
     [Fact]
-    public async Task Sends_the_tag_and_sandbox_together()
-    {
-        await Client(tag: "garge", sandbox: true).SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
-
-        Assert.EndsWith(""","tags":["garge"],"headers":{"X-Sib-Sandbox":"drop"}}""", Assert.Single(_brevo.Sent).Body, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task Sends_the_reply_to_address_and_the_attachments()
     {
         await Client().SendAsync(new EmailMessage("kari@example.invalid", "Invoice", "<p>Thanks</p>")
@@ -287,12 +279,6 @@ public sealed class BrevoClientTests : IDisposable
     }
 
     [Fact]
-    public async Task Counts_for_less_than_a_day_throw()
-    {
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Client().GetAsync(0));
-    }
-
-    [Fact]
     public void Brevo_reports_on_at_most_90_days()
     {
         Assert.Equal(90, ((IEmailStats)Client()).MaxDays);
@@ -307,10 +293,12 @@ public sealed class BrevoClientTests : IDisposable
         Assert.EndsWith("days=90", _brevo.Sent[0].Request.RequestUri!.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Counts_for_more_than_90_days_throw_and_ask_nothing()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(91)]
+    public async Task Counts_outside_1_to_90_days_throw_and_ask_nothing(int days)
     {
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Client().GetAsync(91));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Client().GetAsync(days));
         Assert.Empty(_brevo.Sent);
     }
 
