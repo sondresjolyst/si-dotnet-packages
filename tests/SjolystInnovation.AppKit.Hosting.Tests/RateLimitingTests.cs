@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Hosting.Tests;
@@ -21,7 +22,7 @@ public sealed class RateLimitingTests
         return config;
     }
 
-    private static Task<TestApp> StartAsync(Dictionary<string, string?> config, bool forwarded = false) =>
+    private static Task<TestApp> StartAsync(Dictionary<string, string?> config, bool forwarded = false, TimeProvider? time = null) =>
         TestApp.StartAsync(app =>
         {
             if (forwarded)
@@ -29,6 +30,8 @@ public sealed class RateLimitingTests
             app.UseAppKitRateLimiting();
         }, s =>
         {
+            if (time is not null)
+                s.AddSingleton(time);
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(config).Build();
             s.AddAppKitRateLimiting(configuration.GetSection("RateLimiting"));
         }, config);
@@ -164,12 +167,18 @@ public sealed class RateLimitingTests
     [Fact]
     public async Task The_limit_comes_back_after_the_period()
     {
-        await using var app = await StartAsync(Rules(("*:/api/auth/login", "1s", 1)));
+        var time = new FakeTimeProvider();
+        await using var app = await StartAsync(Rules(("*:/api/auth/login", "1m", 1)), time: time);
 
         Assert.Equal(429, await StatusAfterAsync(app, 2, "/api/auth/login"));
-        await Task.Delay(TimeSpan.FromMilliseconds(2100));
+        time.Advance(TimeSpan.FromSeconds(45));
+        var stillLimited = await app.SendAsync("/api/auth/login");
+        Assert.Equal(429, stillLimited.Response.StatusCode);
+        Assert.Equal("15", stillLimited.Response.Headers.RetryAfter.ToString());
+        time.Advance(TimeSpan.FromSeconds(15));
 
         Assert.Equal(200, (await app.SendAsync("/api/auth/login")).Response.StatusCode);
+        Assert.Equal(429, (await app.SendAsync("/api/auth/login")).Response.StatusCode);
     }
 
     [Fact]

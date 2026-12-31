@@ -61,10 +61,11 @@ public static partial class RateLimitingExtensions
                 "Every rate limit rule needs an endpoint like '*:/api/auth/login', a period like '1m' and a positive limit.")
             .ValidateOnStart();
         services.AddRateLimiter(_ => { });
-        services.AddOptions<RateLimiterOptions>().Configure<IOptions<AppKitRateLimitOptions>>((options, kit) =>
+        services.AddOptions<RateLimiterOptions>().Configure<IOptions<AppKitRateLimitOptions>, IServiceProvider>((options, kit, provider) =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.GlobalLimiter = BuildLimiter(kit.Value.Rules.Select(CompiledRule.Compile).ToList());
+            options.GlobalLimiter = BuildLimiter(kit.Value.Rules.Select(CompiledRule.Compile).ToList(),
+                provider.GetService<TimeProvider>() ?? TimeProvider.System);
             options.OnRejected = RejectAsync;
         });
         return services;
@@ -77,20 +78,14 @@ public static partial class RateLimitingExtensions
         return app.UseRateLimiter();
     }
 
-    internal static PartitionedRateLimiter<HttpContext> BuildLimiter(IReadOnlyList<CompiledRule> rules)
+    internal static PartitionedRateLimiter<HttpContext> BuildLimiter(IReadOnlyList<CompiledRule> rules, TimeProvider time)
     {
         if (rules.Count == 0)
             return PartitionedRateLimiter.Create<HttpContext, string>(_ => RateLimitPartition.GetNoLimiter(""));
 
         var limiters = rules.Select(rule => PartitionedRateLimiter.Create<HttpContext, string>(context =>
             rule.Matches(context.Request)
-                ? RateLimitPartition.GetFixedWindowLimiter(ClientKey(context), _ => new FixedWindowRateLimiterOptions
-                {
-                    PermitLimit = rule.Limit,
-                    Window = rule.Period,
-                    QueueLimit = 0,
-                    AutoReplenishment = true,
-                })
+                ? RateLimitPartition.Get(ClientKey(context), _ => new FixedWindowLimiter(rule.Limit, rule.Period, time))
                 : RateLimitPartition.GetNoLimiter(""))).ToArray();
         return limiters.Length == 1 ? limiters[0] : PartitionedRateLimiter.CreateChained(limiters);
     }
@@ -130,6 +125,107 @@ public static partial class RateLimitingExtensions
     {
         [LoggerMessage(Level = LogLevel.Warning, Message = "Rate limit reached for {Method} {Path}.")]
         public static partial void Rejected(ILogger logger, string method, string path);
+    }
+}
+
+/// <summary>
+/// A fixed window limiter without a queue, like <see cref="FixedWindowRateLimiter"/> with
+/// <c>AutoReplenishment</c> on. It reads the time from a <see cref="TimeProvider"/>, which
+/// <see cref="FixedWindowRateLimiter"/> cannot, so tests move the clock instead of waiting for a window to end.
+/// Windows start when the limiter is created and follow one another without gaps.
+/// </summary>
+internal sealed class FixedWindowLimiter(int permitLimit, TimeSpan window, TimeProvider time) : RateLimiter
+{
+    private static readonly RateLimitLease Acquired = new WindowLease(true, null);
+
+    private readonly Lock _lock = new();
+    private readonly long _created = time.GetTimestamp();
+    private long _window;
+    private int _used;
+    // The partitioned limiter disposes a partition that has been idle for a while, so a client that stopped
+    // calling does not hold memory. The limiter is idle from the end of the last window that took a permit.
+    private TimeSpan _idleFrom = TimeSpan.Zero;
+    private long _successful;
+    private long _failed;
+
+    public override TimeSpan? IdleDuration
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var elapsed = time.GetElapsedTime(_created);
+                return elapsed >= _idleFrom ? elapsed - _idleFrom : null;
+            }
+        }
+    }
+
+    public override RateLimiterStatistics? GetStatistics()
+    {
+        lock (_lock)
+        {
+            MoveToWindow(time.GetElapsedTime(_created));
+            return new RateLimiterStatistics
+            {
+                CurrentAvailablePermits = permitLimit - _used,
+                CurrentQueuedCount = 0,
+                TotalSuccessfulLeases = _successful,
+                TotalFailedLeases = _failed,
+            };
+        }
+    }
+
+    protected override RateLimitLease AttemptAcquireCore(int permitCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(permitCount, permitLimit);
+        lock (_lock)
+        {
+            var elapsed = time.GetElapsedTime(_created);
+            var current = MoveToWindow(elapsed);
+            var available = permitLimit - _used;
+            if (available > 0 && available >= permitCount)
+            {
+                _used += permitCount;
+                if (permitCount > 0)
+                    _idleFrom = window * (current + 1);
+                _successful++;
+                return Acquired;
+            }
+            _failed++;
+            return new WindowLease(false, window * (current + 1) - elapsed);
+        }
+    }
+
+    protected override ValueTask<RateLimitLease> AcquireAsyncCore(int permitCount, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(AttemptAcquireCore(permitCount));
+
+    private long MoveToWindow(TimeSpan elapsed)
+    {
+        var current = elapsed.Ticks / window.Ticks;
+        if (current > _window)
+        {
+            _window = current;
+            _used = 0;
+        }
+        return current;
+    }
+
+    private sealed class WindowLease(bool acquired, TimeSpan? retryAfter) : RateLimitLease
+    {
+        public override bool IsAcquired => acquired;
+
+        public override IEnumerable<string> MetadataNames => retryAfter is null ? [] : [MetadataName.RetryAfter.Name];
+
+        public override bool TryGetMetadata(string metadataName, out object? metadata)
+        {
+            if (retryAfter is { } value && metadataName == MetadataName.RetryAfter.Name)
+            {
+                metadata = value;
+                return true;
+            }
+            metadata = null;
+            return false;
+        }
     }
 }
 
