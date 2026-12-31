@@ -9,7 +9,7 @@ namespace SjolystInnovation.AppKit.Storage.Images;
 /// again, so neither is decoded again on every request.
 /// </summary>
 /// <param name="lifetime">The app's lifetime. Writing renditions stops when the app stops.</param>
-/// <param name="time">The clock for <see cref="WriteTimeout"/>.</param>
+/// <param name="time">The clock for <see cref="WriteTimeout"/> and <see cref="HealRetryAfter"/>.</param>
 internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
 {
     /// <summary>The most failed images remembered. The oldest is forgotten first.</summary>
@@ -27,7 +27,7 @@ internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null,
     /// <summary>The longest that decoding and writing renditions may take once a decode slot is held.</summary>
     internal TimeSpan WriteTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>The clock for <see cref="WriteTimeout"/>.</summary>
+    /// <summary>The clock for <see cref="WriteTimeout"/> and <see cref="HealRetryAfter"/>.</summary>
     internal TimeProvider Time { get; } = time ?? TimeProvider.System;
 
     /// <summary>Canceled when the app stops.</summary>
@@ -74,20 +74,20 @@ internal sealed class VariantBackfill(IHostApplicationLifetime? lifetime = null,
     public bool HealFailedRecently(string imageId)
     {
         lock (_healFailed)
-            return _healFailed.TryGetValue(imageId, out var at) && Environment.TickCount64 - at < HealRetryAfter.TotalMilliseconds;
+            return _healFailed.TryGetValue(imageId, out var at) && Time.GetElapsedTime(at) < HealRetryAfter;
     }
 
     /// <summary>Remembers for <see cref="HealRetryAfter"/> that writing an image's lost renditions again failed.</summary>
     public void RememberHealFailure(string imageId)
     {
-        var now = Environment.TickCount64;
+        var now = Time.GetTimestamp();
         lock (_healFailed)
         {
             _healFailed[imageId] = now;
             _healFailedOrder.Enqueue((imageId, now));
             // Expired entries go first, then the oldest once more than MaxRemembered are kept.
             while (_healFailedOrder.TryPeek(out var oldest)
-                && (now - oldest.At >= HealRetryAfter.TotalMilliseconds || _healFailedOrder.Count > MaxRemembered))
+                && (Time.GetElapsedTime(oldest.At, now) >= HealRetryAfter || _healFailedOrder.Count > MaxRemembered))
             {
                 _healFailedOrder.Dequeue();
                 if (_healFailed.TryGetValue(oldest.Id, out var at) && at == oldest.At)
