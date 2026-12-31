@@ -548,6 +548,22 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_caller_with_an_unknown_address_is_not_counted_against_the_network_cap()
+    {
+        await StartAsync(o => o.MaxSignUpsPerNetworkPerDay = 1, remoteIp: IPAddress.Parse("203.0.113.10"));
+        _remoteIp = null;
+
+        HttpResponseMessage[] unknown = [await RegisterAsync(Body(NetworkEmail(1))), await RegisterAsync(Body(NetworkEmail(2)))];
+        _remoteIp = IPAddress.Parse("203.0.113.10");
+        var known = await RegisterAsync(Body(NetworkEmail(3)));
+
+        Assert.All(unknown, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Equal(HttpStatusCode.OK, known.StatusCode);
+        Assert.Equal([NetworkEmail(1), NetworkEmail(2), NetworkEmail(3)], Emails());
+        Assert.Equal(1, Db(db => db.SignUpMailLogs.Single(l => l.Kind == SignUpMailKinds.Network).Count));
+    }
+
+    [Fact]
     public async Task A_request_that_fails_a_check_does_not_count_against_the_network_cap()
     {
         await StartAsync(o => o.MaxSignUpsPerNetworkPerDay = 1, remoteIp: IPAddress.Parse("203.0.113.10"));
