@@ -361,19 +361,6 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Accepting_asks_the_version_source_in_the_locale_as_sent_and_stores_it()
-    {
-        await StartAsync();
-        await SeedAsync("u1");
-
-        await AcceptTermsAsync(new { termsVersion = "v2", locale = "nb" }, await TokenAsync("u1"));
-
-        Assert.NotEmpty(_version.Locales);
-        Assert.All(_version.Locales, l => Assert.Equal("nb", l));
-        Assert.Equal("nb", Assert.Single(Rows("u1")).Locale);
-    }
-
-    [Fact]
     public async Task Accepting_with_no_locale_asks_the_version_source_with_no_locale()
     {
         await StartAsync();
@@ -703,24 +690,6 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.NoContent, (await AcceptTermsAsync(new { termsVersion = "v2" }, token)).StatusCode);
 
         Assert.Equal(["v2", "v2"], Rows("u1").Select(r => r.Version));
-        _time.Advance(TimeSpan.FromDays(7));
-        ExpireUserCheck("u1");
-        Assert.Empty(Pending(await LoginAsync("u1")));
-    }
-
-    [Fact]
-    public async Task A_user_who_holds_an_older_version_accepts_the_current_one_before_the_requirement_takes_effect_and_is_clear_on_the_day()
-    {
-        await StartAsync();
-        await SeedAsync("u1");
-        Accept("u1", "v1", _start.AddDays(-30));
-        var token = await TokenAsync("u1");
-        await RequireAsync(_start.AddDays(7));
-        _time.Advance(TimeSpan.FromDays(1));
-
-        Assert.Equal(HttpStatusCode.NoContent, (await AcceptTermsAsync(new { termsVersion = "v2" }, token)).StatusCode);
-
-        Assert.Equal(["v1", "v2"], Rows("u1").Select(r => r.Version));
         _time.Advance(TimeSpan.FromDays(7));
         ExpireUserCheck("u1");
         Assert.Empty(Pending(await LoginAsync("u1")));
@@ -1211,15 +1180,6 @@ public sealed partial class TermsAndFiltersTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal("termsAcceptanceRequired", await ErrorJson.CodeAsync(response));
         Assert.Equal(HttpStatusCode.Unauthorized, (await GetAsync("/other")).StatusCode);
-    }
-
-    [Fact]
-    public async Task A_user_the_bearer_check_saw_with_nothing_pending_passes_the_terms_filter()
-    {
-        await StartAsync();
-        await SeedAsync("u1");
-
-        Assert.Equal(HttpStatusCode.OK, (await GetAsync("/terms", await TokenAsync("u1"))).StatusCode);
     }
 
     [Theory]

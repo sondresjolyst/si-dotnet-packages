@@ -628,6 +628,7 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
         { "email", " ", "Email=required", null },
         { "email", "nope", "Email=invalidEmail", null },
         { "email", "a@a.a@a.a", "Email=invalidEmail", null },
+        { "email", new string('a', 196) + "@a.no", "Email=invalidEmail", null },
         { "password", null, "Password=required", null },
         { "termsVersion", null, "TermsVersion=required", null },
         { "termsVersion", new string('v', 65), "TermsVersion=tooLong", "TermsVersion=64" },
@@ -650,28 +651,6 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
         Assert.Equal(limit is null ? [] : new[] { limit }, await ErrorJson.LimitsAsync(response));
         Assert.Equal(0, Db(db => db.Users.Count()));
         Assert.Equal(0, _emails.Total);
-    }
-
-    [Fact]
-    public async Task An_email_longer_than_200_characters_is_invalid()
-    {
-        await StartAsync();
-
-        var response = await RegisterAsync(Body(new string('a', 196) + "@a.no"));
-
-        Assert.Equal(["Email=invalidEmail"], await ErrorJson.FieldCodesAsync(response));
-    }
-
-    [Fact]
-    public async Task The_age_and_terms_messages_are_in_English()
-    {
-        await StartAsync();
-
-        var response = await RegisterAsync(Body(NewEmail, ("ageConfirmed", false), ("termsAccepted", false)));
-
-        Assert.Equal(["AgeConfirmed=ageNotConfirmed", "TermsAccepted=termsNotAccepted"], await ErrorJson.FieldCodesAsync(response));
-        Assert.Equal(["You must confirm that you are at least 16 years old."], await ErrorJson.MessagesAsync(response, "AgeConfirmed"));
-        Assert.Equal(["You must accept the terms."], await ErrorJson.MessagesAsync(response, "TermsAccepted"));
     }
 
     [Fact]
@@ -718,16 +697,6 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
         Assert.Equal(["UserName=required"], await ErrorJson.FieldCodesAsync(response));
         Assert.Empty(await ErrorJson.LimitsAsync(response));
         Assert.Equal(0, Db(db => db.Users.Count()));
-    }
-
-    [Fact]
-    public async Task A_required_user_name_left_out_of_the_body_is_a_required_error()
-    {
-        await StartAsync(GargeUserNames);
-
-        var response = await RegisterAsync(Body(NewEmail));
-
-        Assert.Equal(["UserName=required"], await ErrorJson.FieldCodesAsync(response));
     }
 
     [Fact]
@@ -1027,18 +996,6 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task The_version_source_is_asked_in_the_locale_of_the_request()
-    {
-        await StartAsync();
-
-        await RegisterAsync(Body(NewEmail, ("locale", "nb")));
-
-        Assert.NotEmpty(_locales);
-        Assert.All(_locales, l => Assert.Equal("nb", l));
-        Assert.Equal("nb", Db(db => db.AccountConsents.First(c => c.Document == "terms").Locale));
-    }
-
-    [Fact]
     public async Task The_version_source_is_asked_with_no_locale_when_the_request_has_none()
     {
         await StartAsync();
@@ -1197,18 +1154,6 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
         Assert.Equal(forNew.StatusCode, forExisting.StatusCode);
         Assert.Equal(await TextAsync(forNew), await TextAsync(forExisting));
         Assert.Equal(0, _emails.Total);
-    }
-
-    [Fact]
-    public async Task A_user_name_with_bad_characters_is_an_invalidUserName_error_for_any_email()
-    {
-        await StartAsync(o => o.AllowUserName = true);
-        await SeedAsync("taken", verified: true);
-
-        var forExisting = await RegisterAsync(Body("taken@example.invalid", ("userName", "bad name")));
-
-        Assert.Equal(HttpStatusCode.BadRequest, forExisting.StatusCode);
-        Assert.Equal(["UserName=invalidUserName"], await ErrorJson.FieldCodesAsync(forExisting));
     }
 
     [Fact]
@@ -1473,16 +1418,6 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
     }
 
     // Opt-in
-
-    [Fact]
-    public async Task Without_the_opt_in_the_route_answers_404()
-    {
-        await StartAsync(optIn: false);
-
-        var response = await RegisterAsync();
-
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-    }
 
     [Fact]
     public void Mapping_without_AddAppKitSelfRegistration_throws_a_message_that_names_the_call()

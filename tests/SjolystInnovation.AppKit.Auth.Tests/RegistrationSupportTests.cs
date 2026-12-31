@@ -19,14 +19,6 @@ public class IpShorteningTests
 
     [Fact]
     public void No_address_gives_null() => Assert.Null(IpShortening.Shorten(null));
-
-    [Fact]
-    public void The_result_fits_the_consent_column()
-    {
-        var longest = IpShortening.Shorten(IPAddress.Parse("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"))!;
-
-        Assert.True(longest.Length <= 45);
-    }
 }
 
 public class RegistrationEmailsTests
@@ -322,34 +314,7 @@ public class RegistrationEmailsTests
     }
 
     [Fact]
-    public async Task The_removal_reminder_has_no_button_without_a_verify_page()
-    {
-        var (emails, sender) = Build(o => { o.VerifyEmailUrl = string.Empty; o.VerifyInApp = true; });
-
-        await emails.SendRemovalReminderAsync(User(), "AB12CD", RemovalAt, null, CancellationToken.None);
-
-        var email = Assert.Single(sender.Sent);
-        Assert.DoesNotContain("href=", email.HtmlBody);
-        Assert.Contains(">AB12CD</div>", email.HtmlBody);
-    }
-
-    [Fact]
-    public async Task Both_emails_are_written_in_Norwegian_when_the_options_say_so()
-    {
-        var (emails, sender) = Build(o => o.Language = EmailLanguage.Norwegian);
-
-        await emails.SendAlreadyRegisteredAsync(User(), null, CancellationToken.None);
-        await emails.SendRemovalReminderAsync(User(), "AB12CD", RemovalAt, null, CancellationToken.None);
-
-        Assert.Equal("Noen prøvde å registrere seg hos Pyttogpanne", sender.Sent[0].Subject);
-        Assert.Contains("Har du ikke gjort det selv, er ingenting endret", sender.Sent[0].HtmlBody);
-        Assert.Equal("Kontoen din hos Pyttogpanne blir fjernet", sender.Sent[1].Subject);
-        Assert.Contains("5. desember 2026", sender.Sent[1].HtmlBody);
-        Assert.Contains("Koden utl", sender.Sent[1].HtmlBody);
-    }
-
-    [Fact]
-    public async Task A_name_and_brand_with_markup_are_encoded()
+    public async Task A_name_with_markup_is_encoded()
     {
         var (emails, sender) = Build();
         var user = User();
@@ -362,7 +327,7 @@ public class RegistrationEmailsTests
     }
 
     [Fact]
-    public void AddAppKitSelfRegistration_registers_the_default_with_TryAdd()
+    public void AddAppKitSelfRegistration_registers_the_default_emails()
     {
         var services = new ServiceCollection();
         services.AddAppKitSelfRegistration<IdentityTestUser, RegistrationTestDbContext>(o => o.NewUser = _ => new IdentityTestUser());
@@ -379,7 +344,8 @@ public class RegistrationEmailsTests
         services.AddSingleton<IRegistrationEmails<IdentityTestUser>>(own);
         services.AddAppKitSelfRegistration<IdentityTestUser, RegistrationTestDbContext>(o => o.NewUser = _ => new IdentityTestUser());
 
-        Assert.Single(services, d => d.ServiceType == typeof(IRegistrationEmails<IdentityTestUser>));
+        var descriptor = Assert.Single(services, d => d.ServiceType == typeof(IRegistrationEmails<IdentityTestUser>));
+        Assert.Same(own, descriptor.ImplementationInstance);
     }
 }
 

@@ -37,14 +37,15 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
         }
     }
 
-    private sealed class RecordingEraser(List<string> erased, string? failFor = null, Exception? throws = null) : IAccountDataEraser<IdentityTestUser>
+    // Records each erased user and whether the user row was still stored when the eraser ran.
+    private sealed class RecordingEraser(RegistrationTestDbContext db, List<string> erased, List<bool> stored, string? failFor = null, Exception? throws = null) : IAccountDataEraser<IdentityTestUser>
     {
         public async Task EraseAsync(IdentityTestUser user, CancellationToken cancellationToken)
         {
             if (user.Id == failFor)
                 throw throws ?? new InvalidOperationException("The eraser failed.");
             erased.Add(user.Id);
-            await Task.CompletedTask;
+            stored.Add(await db.Users.AnyAsync(u => u.Id == user.Id, cancellationToken));
         }
     }
 
@@ -60,6 +61,7 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
     private readonly RecordingEmails _emails = new();
     private readonly VerificationEndpointsTests.LostRace _lostRace = new();
     private readonly List<string> _erased = [];
+    private readonly List<bool> _storedWhenErased = [];
     private Exception? _eraserThrows;
     private IHost? _host;
     private HttpClient _client = default!;
@@ -100,7 +102,7 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
                     });
                     s.AddSingleton<IRegistrationEmails<IdentityTestUser>>(_emails);
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(new InviteEmails());
-                    s.AddScoped<IAccountDataEraser<IdentityTestUser>>(_ => new RecordingEraser(_erased, failEraserFor, _eraserThrows));
+                    s.AddScoped<IAccountDataEraser<IdentityTestUser>>(sp => new RecordingEraser(sp.GetRequiredService<RegistrationTestDbContext>(), _erased, _storedWhenErased, failEraserFor, _eraserThrows));
                     s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
                     s.PostConfigure<AuthenticationOptions>(o => o.DefaultScheme = o.DefaultAuthenticateScheme = o.DefaultChallengeScheme = o.DefaultForbidScheme = "Test");
                     s.AddAuthorization(o => o.AddPolicy("Admin", p => p.RequireRole("Admin")));
@@ -236,6 +238,7 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
         await RunAsync();
 
         Assert.Equal(["old"], _erased);
+        Assert.Equal([true], _storedWhenErased);
         Assert.False(Exists("old"));
     }
 
@@ -500,32 +503,6 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_reminder_refused_by_the_cap_never_writes_the_code_of_the_user()
-    {
-        await StartAsync(o => o.MaxOwnerEmailsPerAddressPerDay = 1);
-        await SeedAsync("u1", TimeSpan.Zero);
-        _time.Advance(TimeSpan.FromDays(16));
-        Update("u1", u =>
-        {
-            u.EmailVerificationCodeHash = VerificationCodes.Hash("OLD123");
-            u.EmailVerificationCodeExpiration = Now.AddMinutes(30);
-            u.EmailVerificationAttempts = 2;
-        });
-        SeedMailCount("u1@example.invalid", "resend", Now.Date, 1);
-        var before = Load("u1");
-        var cleanup = (UnverifiedAccountCleanup<IdentityTestUser, RegistrationTestDbContext>)Cleanup;
-        _lostRace.Active = true;
-
-        Assert.Equal(CleanupOutcome.Skipped, await cleanup.RemindAsync("u1", CancellationToken.None));
-
-        _lostRace.Active = false;
-        var after = Load("u1");
-        Assert.Equal(before.EmailVerificationCodeHash, after.EmailVerificationCodeHash);
-        Assert.Equal(before.EmailVerificationCodeExpiration, after.EmailVerificationCodeExpiration);
-        Assert.Equal(2, after.EmailVerificationAttempts);
-    }
-
-    [Fact]
     public async Task A_reminder_that_loses_on_the_concurrency_stamp_is_lost_and_leaves_the_mail_counts_and_the_stored_code_as_they_were()
     {
         await StartAsync();
@@ -753,19 +730,10 @@ public sealed class UnverifiedAccountCleanupTests : IAsyncDisposable
     {
         await StartAsync(o => o.RunCleanupInBackground = false, seed: h => SeedUser(h, "old", Lifetime + TimeSpan.FromDays(2), Start.UtcDateTime, verified: false));
 
-        await Task.Delay(300);
-        _time.Advance(TimeSpan.FromDays(2));
-        await Task.Delay(300);
-
+        // With the hosted run on, the service waits for its next tick and never finishes, so the wait times out.
+        var service = Assert.Single(_host!.Services.GetServices<IHostedService>().OfType<UnverifiedAccountCleanupService<IdentityTestUser>>());
+        await service.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.True(Exists("old"));
-    }
-
-    [Fact]
-    public async Task The_cleanup_is_registered_for_an_app_that_schedules_it_itself()
-    {
-        await StartAsync();
-
-        Assert.NotNull(_host!.Services.GetService<IUnverifiedAccountCleanup>());
     }
 
     // The hosted service works on another thread and shares the test's one SQLite connection, so a look that

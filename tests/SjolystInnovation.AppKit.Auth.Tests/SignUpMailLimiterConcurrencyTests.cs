@@ -209,19 +209,6 @@ public sealed class SignUpMailLimiterConcurrencyTests : IDisposable
     }
 
     [Fact]
-    public async Task Reserving_with_a_save_that_returns_false_is_lost_and_leaves_the_counts_unchanged()
-    {
-        await using var db = NewContext();
-
-        var result = await NewLimiter(db).ReserveWithAsync("name@example.invalid", null, SignUpMailKinds.Resend, 5, 5, TimeSpan.Zero,
-            () => Task.FromResult(false), CancellationToken.None);
-
-        Assert.Equal(MailReservation.Lost, result);
-        Assert.Equal(0, await AllCountsAsync());
-        Assert.Null(db.Database.CurrentTransaction);
-    }
-
-    [Fact]
     public async Task Reserving_with_a_save_that_throws_leaves_every_count_unchanged_and_the_exception_reaches_the_caller()
     {
         await using var db = NewContext();

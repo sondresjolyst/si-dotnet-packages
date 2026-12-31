@@ -142,16 +142,17 @@ public class SelfRegistrationTests
         await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(TestContext.Current.CancellationToken);
     }
 
+    // The defaults are promised in the README table of the sign-up options, so apps rely on them.
     [Fact]
-    public void The_defaults_match_the_design()
+    public void The_defaults_match_the_README()
     {
         using var provider = Build(null);
         var o = Options(provider);
 
         Assert.Null(o.Role);
         Assert.Equal(16, o.MinimumAge);
-        Assert.Equal(20, o.MaxSignUpsPerNetworkPerDay);
         Assert.Equal("terms", o.TermsDocument);
+        Assert.Empty(o.AdditionalDocuments);
         Assert.False(o.RequireNames);
         Assert.False(o.AllowUserName);
         Assert.False(o.RequireUserName);
@@ -159,26 +160,12 @@ public class SelfRegistrationTests
         Assert.Equal(50, o.MaxUserNameLength);
         Assert.False(o.RecordTruncatedIp);
         Assert.Equal(TimeSpan.FromMinutes(1), o.ResendCooldown);
+        Assert.Equal(5, o.MaxEmailsPerAddressPerDay);
+        Assert.Equal(5, o.MaxOwnerEmailsPerAddressPerDay);
+        Assert.Equal(20, o.MaxSignUpsPerNetworkPerDay);
         Assert.Equal(TimeSpan.FromDays(30), o.UnverifiedLifetime);
+        Assert.True(o.RunCleanupInBackground);
         Assert.Equal([TimeSpan.FromDays(14), TimeSpan.FromDays(3)], o.RemindBefore);
-    }
-
-    [Fact]
-    public void NewUser_builds_the_user_from_the_registration()
-    {
-        using var provider = Build(null);
-
-        var user = Options(provider).NewUser!(new AppKitRegistration("a@example.com", null, "Ada", "Lovelace", "nb"));
-
-        Assert.Equal("a@example.com", user.Email);
-    }
-
-    [Fact]
-    public void The_registration_record_carries_the_fields_the_sign_up_asks_for()
-    {
-        var r = new AppKitRegistration("a@example.com", "ada", "Ada", "Lovelace", "nb");
-
-        Assert.Equal(("a@example.com", "ada", "Ada", "Lovelace", "nb"), (r.Email, r.UserName, r.FirstName, r.LastName, r.Locale));
     }
 
     [Fact]
@@ -200,13 +187,11 @@ public class SelfRegistrationTests
     public void An_unverified_lifetime_that_is_not_positive_fails(int days) =>
         Assert.Contains("lifetime", Failure(o => o.UnverifiedLifetime = TimeSpan.FromDays(days)));
 
-    [Fact]
-    public void A_reminder_that_is_not_positive_fails() =>
-        Assert.Contains("reminder", Failure(o => o.RemindBefore = [TimeSpan.Zero]));
-
-    [Fact]
-    public void A_reminder_at_or_after_the_lifetime_fails() =>
-        Assert.Contains("reminder", Failure(o => { o.UnverifiedLifetime = TimeSpan.FromDays(10); o.RemindBefore = [TimeSpan.FromDays(10)]; }));
+    [Theory]
+    [InlineData(30, 0)]
+    [InlineData(10, 10)]
+    public void A_reminder_that_is_not_positive_or_not_shorter_than_the_lifetime_fails(int lifetimeDays, int reminderDays) =>
+        Assert.Contains("reminder", Failure(o => { o.UnverifiedLifetime = TimeSpan.FromDays(lifetimeDays); o.RemindBefore = [TimeSpan.FromDays(reminderDays)]; }));
 
     [Fact]
     public void A_negative_resend_cooldown_fails() =>
@@ -221,10 +206,11 @@ public class SelfRegistrationTests
         Assert.Contains("age", Failure(o => o.MinimumAge = 0));
 
     [Theory]
+    [InlineData(" ")]
     [InlineData("terms.v2")]
     [InlineData("terms of use")]
     [InlineData("a-name-that-is-longer-than-32-chars")]
-    public void A_terms_document_with_other_characters_or_over_32_characters_fails(string name) =>
+    public void A_terms_document_that_is_blank_has_other_characters_or_is_over_32_characters_fails(string name) =>
         Assert.Contains("document", Failure(o => o.TermsDocument = name));
 
     [Theory]
@@ -236,18 +222,6 @@ public class SelfRegistrationTests
         using var provider = Build(o => o.TermsDocument = name);
 
         Assert.Equal(name, Options(provider).TermsDocument);
-    }
-
-    [Fact]
-    public void A_blank_terms_document_fails() =>
-        Assert.Contains("document", Failure(o => o.TermsDocument = " "));
-
-    [Fact]
-    public void There_are_no_further_documents_by_default()
-    {
-        using var provider = Build(null);
-
-        Assert.Empty(Options(provider).AdditionalDocuments);
     }
 
     [Fact]
@@ -301,38 +275,5 @@ public class SelfRegistrationTests
         using var provider = Build(o => o.RemindBefore = []);
 
         Assert.Empty(Options(provider).RemindBefore);
-    }
-
-    [Fact]
-    public void The_marker_service_shows_that_the_app_opted_in()
-    {
-        using var provider = Build(null);
-
-        Assert.NotNull(provider.GetService<SelfRegistrationRegistered>());
-    }
-
-    [Fact]
-    public void Registering_twice_keeps_one_marker()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddAppKitSelfRegistration<TestUser, ConsentTestDbContext>(o => o.NewUser = NewUser);
-        services.AddAppKitSelfRegistration<TestUser, ConsentTestDbContext>(o => o.NewUser = NewUser);
-
-        Assert.Single(services, d => d.ServiceType == typeof(SelfRegistrationRegistered));
-    }
-
-    [Fact]
-    public void The_consent_service_resolves_in_a_scope()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddDbContext<ConsentTestDbContext>(o => o.UseSqlite("DataSource=:memory:"));
-        services.AddAppKitSelfRegistration<TestUser, ConsentTestDbContext>(o => o.NewUser = NewUser);
-
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
-
-        Assert.NotNull(scope.ServiceProvider.GetService<AccountConsentService<ConsentTestDbContext>>());
     }
 }

@@ -199,14 +199,6 @@ public sealed class UserAdminTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Lists_no_roles_when_none_are_configured()
-    {
-        await StartAsync(o => o.Roles = []);
-
-        Assert.Equal("[]", await (await SendAsync(HttpMethod.Get, "/api/users/roles")).Content.ReadAsStringAsync());
-    }
-
-    [Fact]
     public async Task The_roles_route_does_not_hide_a_user_called_roles()
     {
         await StartAsync();

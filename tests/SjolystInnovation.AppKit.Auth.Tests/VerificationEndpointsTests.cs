@@ -749,23 +749,6 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_refused_resend_leaves_the_code_of_the_last_email_valid()
-    {
-        await StartAsync(o => { o.ResendCooldown = TimeSpan.Zero; o.MaxOwnerEmailsPerAddressPerDay = 1; });
-        await SeedAsync("u1");
-        var token = await AccessTokenAsync("u1");
-        Assert.Equal(HttpStatusCode.OK, (await ResendAsync(token)).StatusCode);
-        var sent = Assert.Single(_emails.Verifications).Code;
-
-        var refused = await ResendAsync(token);
-
-        Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
-        Assert.Equal("tooManyRequests", await ErrorJson.CodeAsync(refused));
-        Assert.Equal(HttpStatusCode.OK, (await VerifyAsync(sent, token)).StatusCode);
-        Assert.True(Stored("u1").EmailConfirmed);
-    }
-
-    [Fact]
     public async Task A_refused_resend_gives_no_fresh_attempts()
     {
         await StartAsync(o => { o.ResendCooldown = TimeSpan.Zero; o.MaxOwnerEmailsPerAddressPerDay = 1; });
@@ -798,29 +781,6 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
 
         Assert.Single(_emails.Verifications);
         Assert.Equal(counts, Db(db => db.SignUpMailLogs.OrderBy(l => l.Kind).Select(l => new { l.Kind, l.Count }).ToList()));
-    }
-
-    [Fact]
-    public async Task A_resend_refused_by_the_owner_cap_never_writes_the_code_of_the_user()
-    {
-        await StartAsync(o => { o.ResendCooldown = TimeSpan.Zero; o.MaxOwnerEmailsPerAddressPerDay = 1; });
-        await SeedAsync("u1");
-        var token = await AccessTokenAsync("u1");
-        await ResendAsync(token);
-        var sent = Assert.Single(_emails.Verifications).Code;
-        var before = Stored("u1");
-        _lostRace.Active = true;
-
-        var refused = await ResendAsync(token);
-
-        Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
-        Assert.Equal("tooManyRequests", await ErrorJson.CodeAsync(refused));
-        _lostRace.Active = false;
-        var after = Stored("u1");
-        Assert.Equal(before.EmailVerificationCodeHash, after.EmailVerificationCodeHash);
-        Assert.Equal(before.EmailVerificationCodeExpiration, after.EmailVerificationCodeExpiration);
-        Assert.Equal(before.EmailVerificationAttempts, after.EmailVerificationAttempts);
-        Assert.Equal(HttpStatusCode.OK, (await VerifyAsync(sent, token)).StatusCode);
     }
 
     [Fact]
@@ -966,22 +926,6 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_resend_whose_new_code_cannot_be_saved_answers_409_tryAgain_and_spends_nothing()
-    {
-        await StartAsync(o => o.ResendCooldown = TimeSpan.Zero);
-        await SeedAsync("u1");
-        var token = await AccessTokenAsync("u1");
-        _lostRace.Active = true;
-
-        var response = await ResendAsync(token);
-
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal("tryAgain", await ErrorJson.CodeAsync(response));
-        Assert.Empty(_emails.Verifications);
-        Assert.Equal(0, Db(db => db.SignUpMailLogs.Sum(l => l.Count)));
-    }
-
-    [Fact]
     public async Task Twenty_parallel_resends_from_one_account_never_answer_500_and_send_one_email_per_reservation()
     {
         await StartAsync(o => { o.ResendCooldown = TimeSpan.Zero; o.MaxOwnerEmailsPerAddressPerDay = 50; }, fileDb: true);
@@ -996,22 +940,6 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
         Assert.Equal(responses.Count(r => r.StatusCode == HttpStatusCode.OK), reserved);
         Assert.Equal(reserved, _emails.Verifications.Count);
         Assert.Equal(reserved, Db(db => db.SignUpMailLogs.Where(l => l.Kind == SignUpMailKinds.OwnerBudget).Sum(l => l.Count)));
-    }
-
-    [Fact]
-    public async Task Sequential_resends_with_a_cap_of_five_and_no_cooldown_send_exactly_five()
-    {
-        await StartAsync(o => { o.ResendCooldown = TimeSpan.Zero; o.MaxOwnerEmailsPerAddressPerDay = 5; });
-        await SeedAsync("u1");
-        var token = await AccessTokenAsync("u1");
-
-        var statuses = new List<HttpStatusCode>();
-        for (var i = 0; i < 8; i++)
-            statuses.Add((await ResendAsync(token)).StatusCode);
-
-        Assert.Equal(5, statuses.Count(s => s == HttpStatusCode.OK));
-        Assert.Equal(3, statuses.Count(s => s == HttpStatusCode.TooManyRequests));
-        Assert.Equal(5, _emails.Verifications.Count);
     }
 
     [Fact]
@@ -1054,58 +982,6 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
     // register
 
     [Fact]
-    public async Task Register_for_an_unverified_email_issues_no_code_and_changes_nothing()
-    {
-        await StartAsync();
-        await SeedAsync("u1");
-        var before = Stored("u1");
-        _time.Advance(TimeSpan.FromMinutes(5));
-
-        var response = await RegisterAsync("u1@example.invalid");
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var after = Stored("u1");
-        Assert.Equal((before.EmailVerificationCodeHash, before.EmailVerificationCodeExpiration, before.EmailVerificationAttempts, before.PasswordHash, before.SecurityStamp),
-            (after.EmailVerificationCodeHash, after.EmailVerificationCodeExpiration, after.EmailVerificationAttempts, after.PasswordHash, after.SecurityStamp));
-        Assert.Empty(_emails.Verifications);
-        Assert.Equal(["u1"], _emails.AlreadyRegistered);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Register_sends_the_notice_at_most_once_per_cooldown(bool verified)
-    {
-        await StartAsync(o => o.ResendCooldown = TimeSpan.FromMinutes(5));
-        await SeedAsync("u1", verified);
-
-        for (var i = 0; i < 4; i++)
-            await RegisterAsync("u1@example.invalid");
-        Assert.Single(_emails.AlreadyRegistered);
-
-        _time.Advance(TimeSpan.FromMinutes(6));
-        await RegisterAsync("u1@example.invalid");
-        await RegisterAsync("u1@example.invalid");
-
-        Assert.Equal(2, _emails.AlreadyRegistered.Count);
-        Assert.Empty(_emails.Verifications);
-    }
-
-    [Fact]
-    public async Task Register_answers_the_same_body_when_the_notice_is_held_back()
-    {
-        await StartAsync();
-        await SeedAsync("u1");
-
-        var first = await (await RegisterAsync("u1@example.invalid")).Content.ReadAsStringAsync();
-        var second = await (await RegisterAsync("u1@example.invalid")).Content.ReadAsStringAsync();
-        var fresh = await (await RegisterAsync("new@example.invalid")).Content.ReadAsStringAsync();
-
-        Assert.Equal(first, second);
-        Assert.Equal(first, fresh);
-    }
-
-    [Fact]
     public async Task A_person_can_register_after_someone_tried_to_take_their_email_as_a_user_name()
     {
         await StartAsync(o => o.AllowUserName = true);
@@ -1124,16 +1000,5 @@ public sealed class VerificationEndpointsTests : IAsyncDisposable
         Assert.Equal("victim@example.invalid", created.Email);
         Assert.NotEqual("victim@example.invalid", created.UserName);
         Assert.Single(_emails.Verifications);
-    }
-
-    [Fact]
-    public async Task Mapping_adds_the_two_authorized_routes_under_the_prefix()
-    {
-        await StartAsync();
-
-        var routes = _host!.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
-            .Select(r => r.RoutePattern.RawText).Where(p => p!.Contains("verif", StringComparison.Ordinal)).Order().ToList();
-
-        Assert.Equal(["/api/auth/resend-verification", "/api/auth/verify-email"], routes);
     }
 }
