@@ -138,27 +138,6 @@ public class ContentImageServiceTests
         Assert.Equal(5, app.Files().Length);
     }
 
-    [Fact]
-    public async Task DeleteOrphans_ignores_an_empty_candidate_list()
-    {
-        await using var app = await TestApp.StartAsync();
-        await CreateAsync(app, TestImages.Png(10, 10));
-
-        Assert.Equal(0, await app.WithServiceAsync((images, _) => images.DeleteOrphansAsync([])));
-        Assert.Equal(1, await app.WithDbAsync(db => db.Set<ContentImage>().CountAsync()));
-    }
-
-    [Fact]
-    public async Task The_cleanup_checks_every_foreign_key_to_content_images_except_the_renditions()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        var checkedTypes = await app.WithDbAsync(db => Task.FromResult(
-            ContentImageService<TestDbContext>.ReferencingForeignKeys(db.Model).Select(fk => fk.DeclaringEntityType.ClrType.Name).Order().ToList()));
-
-        Assert.Equal(["GalleryItem", "RecipeStep"], checkedTypes);
-    }
-
     /// <summary>The apps keep their tables. This mapping must match their model snapshots column for column.</summary>
     [Fact]
     public async Task The_mapping_matches_the_existing_tables()

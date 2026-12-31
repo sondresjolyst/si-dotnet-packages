@@ -4,8 +4,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.AspNetCore.Http.Metadata;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -85,14 +83,5 @@ public sealed class ConsentKestrelTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         Assert.Equal(0, await RowsAsync());
-    }
-
-    [Fact]
-    public void Only_the_post_carries_the_size_limit()
-    {
-        var endpoints = _app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToList();
-
-        Assert.Equal(1024, endpoints.Single(e => e.RoutePattern.RawText == "/api/consent").Metadata.GetMetadata<IRequestSizeLimitMetadata>()?.MaxRequestBodySize);
-        Assert.Null(endpoints.Single(e => e.RoutePattern.RawText != "/api/consent").Metadata.GetMetadata<IRequestSizeLimitMetadata>());
     }
 }

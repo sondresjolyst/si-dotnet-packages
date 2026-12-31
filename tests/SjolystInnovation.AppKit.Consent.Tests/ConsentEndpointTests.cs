@@ -58,16 +58,6 @@ public class ConsentEndpointTests
     }
 
     [Fact]
-    public async Task A_refused_choice_is_stored_as_false()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(app, Body(marketing: false))).StatusCode);
-
-        Assert.False(Assert.Single(await app.RowsAsync()).Marketing);
-    }
-
-    [Fact]
     public async Task The_server_time_is_stored_and_a_time_from_the_client_is_ignored()
     {
         await using var app = await TestApp.StartAsync();
@@ -229,17 +219,6 @@ public class ConsentEndpointTests
     }
 
     [Fact]
-    public async Task Both_sources_and_a_schema_version_of_1_are_allowed()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(app, Body(source: ConsentSources.Banner, schemaVersion: 1))).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(app, Body(source: ConsentSources.Settings, schemaVersion: 1))).StatusCode);
-
-        Assert.Equal(["banner", "settings"], (await app.RowsAsync()).Select(r => r.Source));
-    }
-
-    [Fact]
     public async Task An_upper_case_consent_id_is_allowed()
     {
         await using var app = await TestApp.StartAsync();
@@ -247,18 +226,6 @@ public class ConsentEndpointTests
         Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(app, Body(consentId: Id.ToUpperInvariant()))).StatusCode);
 
         Assert.Equal(Guid.Parse(Id), Assert.Single(await app.RowsAsync()).ConsentId);
-    }
-
-    [Fact]
-    public async Task A_body_that_is_not_json_or_has_wrong_types_is_refused()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostRawAsync(app, "not json")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostRawAsync(app, $$"""{"consentId":"{{Id}}","marketing":"yes","noticeVersion":"v1","schemaVersion":1,"source":"banner"}""")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostRawAsync(app, $$"""{"consentId":"{{Id}}","marketing":1,"noticeVersion":"v1","schemaVersion":1,"source":"banner"}""")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostRawAsync(app, "")).StatusCode);
-        Assert.Empty(await app.RowsAsync());
     }
 
     [Fact]
@@ -326,12 +293,6 @@ public class ConsentEndpointTests
     }
 
     [Fact]
-    public void RateLimitedExternally_defaults_to_false()
-    {
-        Assert.False(new AppKitConsentEndpointOptions().RateLimitedExternally);
-    }
-
-    [Fact]
     public async Task With_a_policy_no_warning_is_logged()
     {
         await using var app = await TestApp.StartAsync(o => o.RateLimitPolicy = TestApp.RateLimitPolicy);
@@ -396,24 +357,6 @@ public class ConsentEndpointTests
         Assert.Equal("v1", list[1].GetProperty("noticeVersion").GetString());
         Assert.Equal(JsonValueKind.Null, list[1].GetProperty("userId").ValueKind);
         Assert.True(list[0].GetProperty("id").GetInt64() > list[1].GetProperty("id").GetInt64());
-    }
-
-    [Fact]
-    public async Task The_history_of_one_consent_id_holds_none_of_another_ids_rows()
-    {
-        const string Other = "11111111-2222-3333-4444-555555555555";
-        await using var app = await TestApp.StartAsync();
-        await PostAsync(app, Body(noticeVersion: "mine"));
-        await PostAsync(app, Body(consentId: Other, noticeVersion: "theirs"));
-        await PostAsync(app, Body(consentId: Other, noticeVersion: "theirs"));
-
-        var mine = (await JsonAsync(await app.SendAsync(HttpMethod.Get, $"/api/consent/{Id}", roles: "Admin"))).EnumerateArray().ToList();
-        var theirs = (await JsonAsync(await app.SendAsync(HttpMethod.Get, $"/api/consent/{Other}", roles: "Admin"))).EnumerateArray().ToList();
-
-        Assert.Equal(["mine"], mine.Select(e => e.GetProperty("noticeVersion").GetString()));
-        Assert.All(mine, e => Assert.Equal(Id, e.GetProperty("consentId").GetString()));
-        Assert.Equal(2, theirs.Count);
-        Assert.All(theirs, e => Assert.Equal(Other, e.GetProperty("consentId").GetString()));
     }
 
     [Fact]

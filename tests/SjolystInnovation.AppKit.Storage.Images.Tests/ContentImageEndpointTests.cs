@@ -143,7 +143,7 @@ public class ContentImageEndpointTests
     [InlineData("?w=5000", 1600)]
     [InlineData("?w=1", 384)]
     [InlineData("?w=640", 640)]
-    public async Task Without_a_fitting_width_the_largest_rendition_is_served(string query, int width)
+    public async Task The_narrowest_rendition_at_least_w_wide_is_served_or_else_the_widest(string query, int width)
     {
         await using var app = await TestApp.StartAsync();
         var id = await UploadAsync(app, TestImages.Png(1600, 900));

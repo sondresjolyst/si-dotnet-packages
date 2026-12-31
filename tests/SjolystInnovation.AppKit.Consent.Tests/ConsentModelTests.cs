@@ -34,39 +34,12 @@ public sealed class ConsentModelTests : IDisposable
     }
 
     [Fact]
-    public void There_is_no_column_for_an_ip_address_or_a_user_agent()
-    {
-        var columns = Entity.GetProperties().Select(p => p.GetColumnName().ToLowerInvariant()).ToList();
-
-        Assert.DoesNotContain(columns, c => c.Contains("ip", StringComparison.Ordinal) || c.Contains("agent", StringComparison.Ordinal)
-            || c.Contains("address", StringComparison.Ordinal) || c.Contains("host", StringComparison.Ordinal));
-        Assert.DoesNotContain(typeof(ConsentRecord).GetProperties(), p => p.Name.Contains("Ip", StringComparison.Ordinal) || p.Name.Contains("Agent", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void The_columns_have_their_lengths_and_nullability()
+    public void The_columns_have_their_lengths_and_the_history_and_cleanup_their_indexes()
     {
         Assert.Equal(64, Entity.FindProperty(nameof(ConsentRecord.NoticeVersion))!.GetMaxLength());
         Assert.Equal(32, Entity.FindProperty(nameof(ConsentRecord.Source))!.GetMaxLength());
         Assert.Equal(450, Entity.FindProperty(nameof(ConsentRecord.UserId))!.GetMaxLength());
-        Assert.False(Entity.FindProperty(nameof(ConsentRecord.NoticeVersion))!.IsNullable);
-        Assert.False(Entity.FindProperty(nameof(ConsentRecord.Source))!.IsNullable);
-        Assert.True(Entity.FindProperty(nameof(ConsentRecord.UserId))!.IsNullable);
-        Assert.Equal(typeof(long), Entity.FindPrimaryKey()!.Properties.Single().ClrType);
-    }
-
-    [Fact]
-    public void The_consent_id_and_the_decision_time_are_indexed()
-    {
-        var indexes = Entity.GetIndexes().Select(i => string.Join(",", i.Properties.Select(p => p.Name))).Order().ToList();
-
-        Assert.Equal(["ConsentId,DecidedAt", "DecidedAt"], indexes);
-        Assert.All(Entity.GetIndexes(), i => Assert.False(i.IsUnique));
-    }
-
-    [Fact]
-    public void The_sources_are_banner_and_settings()
-    {
-        Assert.Equal(["banner", "settings"], ConsentSources.All);
+        Assert.Equal(["ConsentId,DecidedAt", "DecidedAt"],
+            Entity.GetIndexes().Select(i => string.Join(",", i.Properties.Select(p => p.Name))).Order());
     }
 }

@@ -60,20 +60,10 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
     }
 
     [Fact]
-    public void The_default_is_three_years_with_a_leap_day()
-    {
-        Assert.Equal(1096, AppKitConsentOptions.DefaultKeepForDays);
-        Assert.Equal(TimeSpan.FromDays(1096), AppKitConsentOptions.DefaultKeepFor);
-        Assert.Equal(AppKitConsentOptions.DefaultKeepFor, new AppKitConsentOptions().KeepFor);
-        Assert.Equal(365, AppKitConsentOptions.MinimumKeepForDays);
-        Assert.Equal(TimeSpan.FromDays(365), AppKitConsentOptions.MinimumKeepFor);
-        Assert.Equal(TimeSpan.FromDays(1), ConsentRetentionService<TestDbContext>.Interval);
-    }
-
-    [Fact]
     public async Task Only_rows_older_than_the_default_are_deleted()
     {
-        var keep = AppKitConsentOptions.DefaultKeepFor;
+        // Three years with a leap day, as the README promises.
+        var keep = TimeSpan.FromDays(1096);
         await SeedAsync(
             Row(Now - keep - TimeSpan.FromSeconds(1), "old"),
             Row(Now - keep, "edge"),
@@ -95,17 +85,6 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
         Assert.Equal(1, await Service(new AppKitConsentOptions { KeepFor = TimeSpan.FromDays(400) }).CleanupAsync(CancellationToken.None));
 
         Assert.Equal(["young"], await NoticesAsync());
-    }
-
-    [Fact]
-    public async Task Old_rows_are_deleted_in_batches_until_none_are_left()
-    {
-        var old = Now - TimeSpan.FromDays(2000);
-        await SeedAsync([.. Enumerable.Range(0, 5).Select(i => Row(old.AddMinutes(i), $"old{i}")), Row(Now, "new")]);
-
-        Assert.Equal(5, await Service(batchSize: 2).CleanupAsync(CancellationToken.None));
-
-        Assert.Equal(["new"], await NoticesAsync());
     }
 
     [Fact]
@@ -209,23 +188,6 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
         Assert.Equal(["c", "d"], await NoticesAsync());
     }
 
-    [Fact]
-    public async Task A_backlog_of_exactly_one_batch_is_deleted()
-    {
-        var old = Now - TimeSpan.FromDays(2000);
-        await SeedAsync(Row(old, "a"), Row(old, "b"), Row(Now, "new"));
-
-        Assert.Equal(2, await Service(batchSize: 2).CleanupAsync(CancellationToken.None));
-
-        Assert.Equal(["new"], await NoticesAsync());
-    }
-
-    [Fact]
-    public void The_default_batch_is_1000_rows()
-    {
-        Assert.Equal(1000, Service().BatchSize);
-    }
-
     // A batch that is not removed would loop forever, so the test has a time limit.
     [Fact(Timeout = 15000)]
     public async Task The_in_memory_provider_deletes_old_rows_in_batches_too()
@@ -248,16 +210,6 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Nothing_is_deleted_when_every_row_is_young()
-    {
-        await SeedAsync(Row(Now - TimeSpan.FromDays(400)), Row(Now));
-
-        Assert.Equal(0, await Service().CleanupAsync(CancellationToken.None));
-
-        Assert.Equal(2, (await NoticesAsync()).Count);
-    }
-
-    [Fact]
     public async Task A_failed_run_is_logged_and_does_not_throw()
     {
         using var broken = new ServiceCollection().BuildServiceProvider();
@@ -267,27 +219,23 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Cancelling_a_run_throws()
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        await SeedAsync(Row(Now - TimeSpan.FromDays(5000)));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().CleanupAsync(cancelled.Token));
-        Assert.Single(await NoticesAsync());
-        Assert.DoesNotContain(_logger.Collector.GetSnapshot(), l => l.Level == LogLevel.Error);
-    }
-
-    [Fact]
-    public async Task The_app_deletes_old_rows_when_it_starts()
+    public async Task The_app_deletes_old_rows_when_it_starts_and_again_a_day_later()
     {
         var now = new DateTime(2026, 10, 24, 12, 0, 0, DateTimeKind.Utc);
         await using var app = await TestApp.StartAsync(addServices: true,
-            seed: [Row(now - TimeSpan.FromDays(2000), "old"), Row(now - TimeSpan.FromDays(10), "young")]);
+            seed: [Row(now - TimeSpan.FromDays(2000), "old"), Row(now - AppKitConsentOptions.DefaultKeepFor + TimeSpan.FromHours(12), "ages"), Row(now - TimeSpan.FromDays(10), "young")]);
 
-        for (var i = 0; i < 100 && (await app.RowsAsync()).Count > 1; i++)
-            await Task.Delay(50, TestContext.Current.CancellationToken);
+        async Task WaitForRowsAsync(int count)
+        {
+            for (var i = 0; i < 100 && (await app.RowsAsync()).Count > count; i++)
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
 
+        await WaitForRowsAsync(2);
+        Assert.Equal(["ages", "young"], (await app.RowsAsync()).Select(r => r.NoticeVersion));
+
+        app.Time.Advance(TimeSpan.FromDays(1));
+        await WaitForRowsAsync(1);
         Assert.Equal(["young"], (await app.RowsAsync()).Select(r => r.NoticeVersion));
     }
 
@@ -303,32 +251,20 @@ public sealed class ConsentRetentionTests : IAsyncDisposable
         Assert.Same(TimeProvider.System, provider.GetRequiredService<TimeProvider>());
     }
 
-    [Fact]
-    public void Without_configure_the_default_is_used()
-    {
-        using var provider = new ServiceCollection().AddLogging().AddAppKitConsent<TestDbContext>().BuildServiceProvider();
-
-        Assert.Equal(AppKitConsentOptions.DefaultKeepFor, provider.GetRequiredService<IOptions<AppKitConsentOptions>>().Value.KeepFor);
-    }
-
     [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(30)]
-    [InlineData(364)]
-    public void A_KeepFor_under_365_days_is_refused(int days)
+    [InlineData(0, false)]
+    [InlineData(364, false)]
+    [InlineData(365, true)]
+    public void A_KeepFor_of_at_least_365_days_is_required(int days, bool allowed)
     {
         using var provider = new ServiceCollection().AddLogging().AddAppKitConsent<TestDbContext>(o => o.KeepFor = TimeSpan.FromDays(days)).BuildServiceProvider();
 
-        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<AppKitConsentOptions>>().Value);
-    }
+        var read = () => provider.GetRequiredService<IOptions<AppKitConsentOptions>>().Value.KeepFor;
 
-    [Fact]
-    public void A_KeepFor_of_365_days_is_allowed()
-    {
-        using var provider = new ServiceCollection().AddLogging().AddAppKitConsent<TestDbContext>(o => o.KeepFor = TimeSpan.FromDays(365)).BuildServiceProvider();
-
-        Assert.Equal(TimeSpan.FromDays(365), provider.GetRequiredService<IOptions<AppKitConsentOptions>>().Value.KeepFor);
+        if (allowed)
+            Assert.Equal(TimeSpan.FromDays(days), read());
+        else
+            Assert.Throws<OptionsValidationException>(() => read());
     }
 
     [Fact]

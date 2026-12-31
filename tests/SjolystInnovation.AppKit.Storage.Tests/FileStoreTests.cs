@@ -13,6 +13,7 @@ public sealed class FileStoreTests : IDisposable
     internal static readonly byte[] Webp = [.. "RIFF"u8, 0x24, 0, 0, 0, .. "WEBPVP8 "u8];
     internal static readonly byte[] Gif = [.. "GIF89a"u8, 1, 0, 1, 0];
     internal static readonly byte[] Avif = [0, 0, 0, 0x1C, .. "ftypavif"u8, 0, 0, 0, 0, .. "avifmif1miaf"u8];
+    internal static readonly byte[] AvifCompatibleBrand = [0, 0, 0, 0x18, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1avif"u8];
     internal static readonly byte[] Pdf = [.. "%PDF-1.4 data"u8];
     internal static readonly byte[] Ico = [0, 0, 1, 0, 1, 0, 16, 16];
 
@@ -36,6 +37,8 @@ public sealed class FileStoreTests : IDisposable
     [InlineData(new byte[] { 0, 0, 1, 0, 0, 0, 16, 16 })]
     [InlineData(new byte[] { 0xFF, 0xD8, 0x00, 0xE0 })]
     [InlineData(new byte[] { 0x47, 0x49, 0x46, 0x38, 0x38, 0x61 })]
+    // An ISO media file whose brands are not AVIF, such as an MP4.
+    [InlineData(new byte[] { 0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D, 0, 0, 2, 0, 0x69, 0x73, 0x6F, 0x6D, 0x69, 0x73, 0x6F, 0x32 })]
     public void Detect_refuses_a_file_that_only_starts_like_a_known_type(byte[] header) =>
         Assert.Equal(AppKitFileKinds.None, FileSignature.Detect(header));
 
@@ -45,11 +48,12 @@ public sealed class FileStoreTests : IDisposable
     [InlineData("webp", "image/webp", ".webp")]
     [InlineData("gif", "image/gif", ".gif")]
     [InlineData("avif", "image/avif", ".avif")]
+    [InlineData("avif-compatible-brand", "image/avif", ".avif")]
     [InlineData("pdf", "application/pdf", ".pdf")]
     [InlineData("ico", "image/x-icon", ".ico")]
     public async Task A_file_is_stored_with_the_kind_its_bytes_show(string kind, string contentType, string extension)
     {
-        var bytes = kind switch { "png" => Png, "jpeg" => Jpeg, "webp" => Webp, "gif" => Gif, "avif" => Avif, "pdf" => Pdf, _ => Ico };
+        var bytes = kind switch { "png" => Png, "jpeg" => Jpeg, "webp" => Webp, "gif" => Gif, "avif" => Avif, "avif-compatible-brand" => AvifCompatibleBrand, "pdf" => Pdf, _ => Ico };
         var store = Store(AppKitFileKinds.Images | AppKitFileKinds.Pdf | AppKitFileKinds.Ico);
 
         // The name claims a different kind. Only the bytes count.
@@ -61,26 +65,6 @@ public sealed class FileStoreTests : IDisposable
         Assert.Equal(bytes.Length, stored.SizeBytes);
         Assert.Equal("upload.svg", stored.FileName);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(_root, stored.StoredPath)));
-    }
-
-    [Fact]
-    public async Task An_avif_with_the_brand_among_the_compatible_brands_is_recognized()
-    {
-        byte[] bytes = [0, 0, 0, 0x18, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1avif"u8];
-
-        var stored = await Store().SaveAsync(Bytes(bytes), "a.avif");
-
-        Assert.Equal("image/avif", stored.ContentType);
-    }
-
-    [Fact]
-    public async Task Another_iso_media_file_is_not_taken_for_avif()
-    {
-        byte[] bytes = [0, 0, 0, 0x18, .. "ftypisom"u8, 0, 0, 2, 0, .. "isomiso2"u8];
-
-        var ex = await Assert.ThrowsAsync<AppKitFileRefusedException>(() => Store().SaveAsync(Bytes(bytes), "a.mp4"));
-
-        Assert.Equal("Only PNG, JPEG, WebP, GIF, or AVIF files are accepted.", ex.Message);
     }
 
     [Fact]
@@ -127,10 +111,12 @@ public sealed class FileStoreTests : IDisposable
     {
         var big = new byte[2 * 1024 * 1024];
         Png.CopyTo(big, 0);
+        using var upload = Bytes(big);
 
-        var ex = await Assert.ThrowsAsync<AppKitFileRefusedException>(() => Store().SaveAsync(Bytes(big), "big.png"));
+        var ex = await Assert.ThrowsAsync<AppKitFileRefusedException>(() => Store().SaveAsync(upload, "big.png"));
 
         Assert.Equal("The file exceeds the 1 MB limit.", ex.Message);
+        Assert.Equal(0, upload.Position);
         Assert.Empty(Directory.GetFiles(_root));
     }
 
@@ -220,17 +206,12 @@ public sealed class FileStoreTests : IDisposable
     [InlineData("C:\\fakepath\\photo.png", "photo.png")]
     [InlineData("../../etc/photo.png", "photo.png")]
     [InlineData("  spaced.png  ", "spaced.png")]
-    public void The_file_name_keeps_only_its_last_segment(string given, string kept)
+    [InlineData("", "stored.png")]
+    [InlineData("dir/", "stored.png")]
+    [InlineData(null, "stored.png")]
+    public void The_file_name_keeps_its_last_segment_or_falls_back_to_the_stored_name(string? given, string kept)
     {
         Assert.Equal(kept, LocalFileStore.CleanFileName(given, "stored.png"));
-    }
-
-    [Fact]
-    public void A_blank_file_name_falls_back_to_the_stored_name()
-    {
-        Assert.Equal("stored.png", LocalFileStore.CleanFileName("", "stored.png"));
-        Assert.Equal("stored.png", LocalFileStore.CleanFileName("dir/", "stored.png"));
-        Assert.Equal("stored.png", LocalFileStore.CleanFileName(null, "stored.png"));
     }
 
     [Fact]
