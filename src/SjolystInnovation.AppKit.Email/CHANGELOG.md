@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Email-v2.0.0...SjolystInnovation.AppKit.Email-v2.1.0) (2026-12-31)
+
+
+### Features
+
+* **email:** add per-message tags and headers, refusal status and a sent email lookup ([#261](https://github.com/sondresjolyst/si-dotnet-packages/issues/261)) ([23a3d9a](https://github.com/sondresjolyst/si-dotnet-packages/commit/23a3d9ab3ead756c1bbd9a8b5f162a8f7090ce8b)), closes [#194](https://github.com/sondresjolyst/si-dotnet-packages/issues/194)
+
 ## [2.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Email-v1.3.1...SjolystInnovation.AppKit.Email-v2.0.0) (2026-11-22)
 
 
