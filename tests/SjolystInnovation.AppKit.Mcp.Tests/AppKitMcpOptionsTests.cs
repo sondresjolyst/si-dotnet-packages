@@ -27,17 +27,16 @@ public class AppKitMcpOptionsTests
         Assert.Empty(AppKitMcpOptions.Validate(Valid(), isDevelopment: false));
     }
 
+    // The README promises these defaults.
     [Fact]
     public void Defaults_match_the_contract()
     {
         var o = new AppKitMcpOptions();
         Assert.Equal(TimeSpan.FromHours(1), o.AccessTokenLifetime);
         Assert.Equal(TimeSpan.FromDays(30), o.RefreshTokenLifetime);
+        Assert.Equal(TimeSpan.FromHours(24), o.StoredClientGrace);
         Assert.Equal("/oauth/login", o.LoginPath);
         Assert.Equal("/oauth/consent", o.ConsentPath);
-        Assert.Empty(o.AllowedClientHosts);
-        Assert.Empty(o.AllowedRedirectUris);
-        Assert.Null(o.TextOverrides);
     }
 
     [Fact]
@@ -83,7 +82,6 @@ public class AppKitMcpOptionsTests
         var o = Valid();
         o.StoredClientGrace = TimeSpan.FromHours(-1);
         Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("StoredClientGrace"));
-        Assert.Equal(TimeSpan.FromHours(24), new AppKitMcpOptions().StoredClientGrace);
     }
 
     [Theory]
@@ -102,6 +100,8 @@ public class AppKitMcpOptionsTests
     [InlineData("http://127.0.0.1/callback")]
     [InlineData("http://[::1]/callback")]
     [InlineData("http://localhost:6274/callback")]
+    [InlineData("http://127.0.0.1:6274/callback")]
+    [InlineData("http://[::1]:6274/callback")]
     public void Portless_and_ported_loopback_redirect_uris_are_valid_in_production(string uri)
     {
         var o = Valid();
@@ -120,16 +120,6 @@ public class AppKitMcpOptionsTests
         Assert.Contains(AppKitMcpOptions.Validate(o, false), p => p.Contains("fragment", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData("http://localhost:6274/callback")]
-    [InlineData("http://127.0.0.1:6274/callback")]
-    [InlineData("http://[::1]:6274/callback")]
-    public void Loopback_redirect_uris_are_allowed(string uri)
-    {
-        var o = Valid();
-        o.AllowedRedirectUris.Add(uri);
-        Assert.Empty(AppKitMcpOptions.Validate(o, false));
-    }
     [Theory]
     [InlineData("api.example.com")]
     [InlineData("/relative")]

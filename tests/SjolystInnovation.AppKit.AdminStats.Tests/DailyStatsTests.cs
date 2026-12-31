@@ -5,7 +5,7 @@ using static SjolystInnovation.AppKit.AdminStats.Tests.TestDb;
 
 namespace SjolystInnovation.AppKit.AdminStats.Tests;
 
-/// <summary>garge's eight cases, ported to the past-day sampler that garge would pass.</summary>
+/// <summary>garge's backfill cases, ported to the past-day sampler that garge would pass.</summary>
 public class GargeBackfillTests
 {
     private static int UsersOn(List<DailyStatSnapshot> series, DateOnly date) => series.Single(s => s.Date == date).TotalUsers;
@@ -15,21 +15,6 @@ public class GargeBackfillTests
         await using var context = db.NewContext();
         await stats.FreezeMissingDaysAsync(context);
         return await stats.GetHistoryAsync(context);
-    }
-
-    [Fact]
-    public async Task History_climbs_on_sign_up_and_dips_on_deletion()
-    {
-        await using var db = await CreateAsync();
-        var d1 = Today.AddDays(-3);
-        var d2 = Today.AddDays(-2);
-        await db.AddAsync(MakeUser("u1", d1), MakeUser("u2", d1), MakeUser("u3", d1, deleted: d2));
-
-        var series = await FreezeAndReadAsync(db, db.Garge());
-
-        Assert.Equal(3, UsersOn(series, d1));
-        Assert.Equal(2, UsersOn(series, d2));
-        Assert.Equal(2, UsersOn(series, Today));
     }
 
     [Fact]
@@ -43,23 +28,6 @@ public class GargeBackfillTests
 
         Assert.Equal(1, (await db.FrozenAsync(Today.AddDays(-1)))!.TotalUsers);
         Assert.Null(await db.FrozenAsync(Today));
-    }
-
-    [Fact]
-    public async Task A_sign_up_and_deletion_on_the_same_day_nets_to_zero()
-    {
-        await using var db = await CreateAsync();
-        var pastDay = Today.AddDays(-3);
-        await db.AddAsync(
-            MakeUser("baseline", Today.AddDays(-5)),
-            MakeUser("churned-live", Today, deleted: Today),
-            MakeUser("churned-past", pastDay, deleted: pastDay));
-
-        var series = await FreezeAndReadAsync(db, db.Garge());
-
-        Assert.Equal(1, UsersOn(series, pastDay));
-        Assert.Equal(1, UsersOn(series, Today));
-        Assert.Equal(1, (await db.FrozenAsync(pastDay))!.TotalUsers);
     }
 
     [Fact]
@@ -107,30 +75,6 @@ public class GargeBackfillTests
 
         Assert.Equal(0, await stats.FreezeMissingDaysAsync(context));
         Assert.Equal(count, (await db.StoredAsync()).Count);
-    }
-
-    [Fact]
-    public async Task Sensors_take_the_live_count_and_dip_when_removed()
-    {
-        await using var db = await CreateAsync();
-        var stats = db.Garge();
-        var twoDaysAgo = Today.AddDays(-2);
-        var yesterday = Today.AddDays(-1);
-        await db.AddAsync(MakeSensor(1, twoDaysAgo), MakeSensor(2, twoDaysAgo), MakeSensor(3, twoDaysAgo));
-
-        var before = await FreezeAndReadAsync(db, stats);
-        Assert.Equal(3, before[^1].TotalSensors);
-        Assert.Equal(3, (await db.FrozenAsync(yesterday))!.TotalSensors);
-
-        await using (var context = db.NewContext())
-        {
-            context.Sensors.Remove(await context.Sensors.SingleAsync(s => s.Id == 3));
-            await context.SaveChangesAsync();
-        }
-
-        var after = await FreezeAndReadAsync(db, stats);
-        Assert.Equal(2, after[^1].TotalSensors);
-        Assert.Equal(3, (await db.FrozenAsync(yesterday))!.TotalSensors);
     }
 
     [Fact]

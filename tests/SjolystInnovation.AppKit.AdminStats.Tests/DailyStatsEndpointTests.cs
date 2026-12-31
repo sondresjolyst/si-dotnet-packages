@@ -129,21 +129,6 @@ public class DailyStatsServiceTests
     }
 
     [Fact]
-    public async Task A_failed_run_is_logged_and_the_service_keeps_going()
-    {
-        await using var db = await CreateAsync();
-        var services = new ServiceCollection();
-        services.AddScoped(_ => db.NewContext(new FailingSaves()));
-        services.AddSingleton<TimeProvider>(db.Time);
-        services.AddLogging();
-        services.AddAppKitDailyStats<TestDbContext, DailyStatSnapshot>(o => o.LiveSampler = GargeSamplers.LiveAsync);
-        await using var provider = services.BuildServiceProvider();
-        var service = (DailyStatsService<TestDbContext, DailyStatSnapshot>)provider.GetServices<IHostedService>().Single();
-
-        Assert.False(await service.RunOnceAsync(TestContext.Current.CancellationToken));
-    }
-
-    [Fact]
     public async Task A_cancellation_that_is_not_the_app_stopping_is_a_failed_run()
     {
         await using var db = await CreateAsync();

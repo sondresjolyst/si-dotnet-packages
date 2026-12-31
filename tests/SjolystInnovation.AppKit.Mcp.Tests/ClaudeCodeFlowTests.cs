@@ -157,17 +157,10 @@ public sealed class ClaudeCodeFlowTests
         Assert.StartsWith("/oauth/login", response.Headers.Location!.OriginalString, StringComparison.Ordinal);
     }
 
+    // RedirectUrisTests.Refuses holds the full list of URIs the matcher refuses.
     [Theory]
-    [InlineData("https://claude.ai:8443/api/mcp/auth_callback")]
-    [InlineData("https://localhost:53123/callback")]
     [InlineData("http://localhost.evil.com:123/callback")]
     [InlineData("http://localhost:123/other")]
-    [InlineData("http://127.0.0.2:5/callback")]
-    [InlineData("http://[::1]:5/callback")]
-    [InlineData("http://claude.ai/api/mcp/auth_callback")]
-    [InlineData("http://example.com:53123/callback")]
-    [InlineData("http://user@localhost:53123/callback")]
-    [InlineData("http://localhost:53123@evil.com/callback")]
     public async Task A_redirect_uri_that_is_not_a_loopback_match_is_refused_without_a_redirect(string redirectUri)
     {
         await using var host = await StartAsync();

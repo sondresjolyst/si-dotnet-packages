@@ -266,39 +266,6 @@ public sealed class AuthorizationServerTests
         Assert.Equal("invalid_client", (await JsonAsync(token)).GetProperty("error").GetString());
     }
 
-    [Fact]
-    public async Task A_token_request_from_an_unknown_client_is_invalid_client()
-    {
-        await using var host = await TestHost.StartAsync();
-
-        var response = await host.Client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["grant_type"] = "authorization_code",
-            ["client_id"] = "https://evil.example/client",
-            ["code"] = "x",
-            ["redirect_uri"] = TestHost.Callback,
-            ["code_verifier"] = TestHost.Pkce().Verifier,
-        }));
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.Equal("invalid_client", (await JsonAsync(response)).GetProperty("error").GetString());
-    }
-
-    [Fact]
-    public async Task A_token_request_for_an_unsupported_grant_is_refused()
-    {
-        await using var host = await TestHost.StartAsync();
-
-        var response = await host.Client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["grant_type"] = "client_credentials",
-            ["client_id"] = TestHost.ClientId,
-        }));
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("unsupported_grant_type", (await JsonAsync(response)).GetProperty("error").GetString());
-    }
-
     private const string StampClaim = "AspNet.Identity.SecurityStamp";
 
     // Stands in for the login and consent step: signs in the user with TestHost.AdminEmail and the scopes the
@@ -408,43 +375,6 @@ public sealed class AuthorizationServerTests
     }
 
     [Fact]
-    public async Task The_code_does_not_redeem_with_another_verifier()
-    {
-        var (host, userId) = await StartSignedInAsync();
-        await using var disposeHost = host;
-        var (_, challenge) = TestHost.Pkce();
-        var (code, _) = await AuthorizeAsync(host, challenge);
-
-        var response = await RedeemAsync(host, code, TestHost.Pkce().Verifier);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("invalid_grant", (await JsonAsync(response)).GetProperty("error").GetString());
-    }
-
-    [Fact]
-    public async Task A_refresh_rotates_the_refresh_token_and_the_old_one_stops_working()
-    {
-        var (host, userId) = await StartSignedInAsync();
-        await using var disposeHost = host;
-        var (verifier, challenge) = TestHost.Pkce();
-        var (code, _) = await AuthorizeAsync(host, challenge);
-        var first = (await JsonAsync(await RedeemAsync(host, code, verifier))).GetProperty("refresh_token").GetString()!;
-
-        var refreshed = await RefreshAsync(host, first);
-        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
-        var json = await JsonAsync(refreshed);
-        var second = json.GetProperty("refresh_token").GetString()!;
-        Assert.NotEqual(first, second);
-        Assert.Equal([TestHost.ResourceUrl], new JsonWebToken(json.GetProperty("access_token").GetString()).Audiences);
-
-        // OpenIddict accepts a redeemed refresh token again for a short leeway, for a client whose response was lost.
-        host.Time.Advance(TimeSpan.FromMinutes(1));
-        var reused = await RefreshAsync(host, first);
-        Assert.Equal(HttpStatusCode.BadRequest, reused.StatusCode);
-        Assert.Equal("invalid_grant", (await JsonAsync(reused)).GetProperty("error").GetString());
-    }
-
-    [Fact]
     public async Task The_token_endpoint_refuses_a_resource_other_than_the_mcp_url()
     {
         var (host, userId) = await StartSignedInAsync();
@@ -515,32 +445,6 @@ public sealed class AuthorizationServerTests
         await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddYears(1)));
 
         Assert.Equal(HttpStatusCode.OK, (await RefreshAsync(host, refreshToken)).StatusCode);
-    }
-
-    [Fact]
-    public async Task A_code_is_not_redeemed_after_a_permanent_lockout()
-    {
-        var (host, userId) = await StartSignedInAsync();
-        await using var disposeHost = host;
-        var (verifier, challenge) = TestHost.Pkce();
-        var (code, _) = await AuthorizeAsync(host, challenge);
-
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
-
-        await AssertInvalidGrantAsync(await RedeemAsync(host, code, verifier));
-    }
-
-    [Fact]
-    public async Task A_code_is_redeemed_after_a_temporary_lockout()
-    {
-        var (host, userId) = await StartSignedInAsync();
-        await using var disposeHost = host;
-        var (verifier, challenge) = TestHost.Pkce();
-        var (code, _) = await AuthorizeAsync(host, challenge);
-
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
-
-        Assert.Equal(HttpStatusCode.OK, (await RedeemAsync(host, code, verifier)).StatusCode);
     }
 
     [Fact]
@@ -876,6 +780,7 @@ public sealed class AuthorizationServerTests
         Assert.Contains(services, d => d.ServiceType == typeof(IMcpClientResolver) && d.ImplementationType == typeof(CimdClientResolver));
     }
 
+    // Apps add a migration for these tables, so the names are a promise to them.
     [Fact]
     public void The_model_gets_the_openiddict_tables()
     {

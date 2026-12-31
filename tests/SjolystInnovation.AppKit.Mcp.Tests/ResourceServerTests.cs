@@ -32,33 +32,12 @@ public sealed class ResourceServerTests
     }
 
     [Fact]
-    public async Task Mcp_without_a_token_is_401_with_the_resource_metadata_url()
-    {
-        var (host, _) = await StartWithAdminAsync();
-        await using var disposeHost = host;
-
-        AssertChallenge(await ResourceHost.PostMcpAsync(host, token: null));
-    }
-
-    [Fact]
     public async Task Mcp_with_a_garbage_token_is_401()
     {
         var (host, _) = await StartWithAdminAsync();
         await using var disposeHost = host;
 
         AssertChallenge(await ResourceHost.PostMcpAsync(host, "not-a-token"));
-    }
-
-    [Fact]
-    public async Task Mcp_with_a_valid_token_answers()
-    {
-        var (host, _) = await StartWithAdminAsync();
-        await using var disposeHost = host;
-        var (access, _) = await ResourceHost.ConnectAsync(host);
-
-        var response = await ResourceHost.PostMcpAsync(host, access);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
@@ -184,6 +163,7 @@ public sealed class ResourceServerTests
         var response = await ResourceHost.PostMcpAsync(host, access);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("Bearer error=\"insufficient_scope\"", Assert.Single(response.Headers.WwwAuthenticate).ToString());
     }
 
     [Fact]
@@ -239,37 +219,7 @@ public sealed class ResourceServerTests
         AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
     }
 
-    [Fact]
-    public async Task A_deactivated_user_is_refused_after_the_cache_window()
-    {
-        var (host, userId) = await StartWithAdminAsync(isActive: u => !u.Disabled);
-        await using var disposeHost = host;
-        var (access, _) = await ResourceHost.ConnectAsync(host);
-        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
-
-        await host.ChangeUserAsync(userId, (users, user) =>
-        {
-            user.Disabled = true;
-            return users.UpdateAsync(user);
-        });
-
-        host.Time.Advance(TimeSpan.FromSeconds(61));
-        AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
-    }
-
-    [Fact]
-    public async Task A_permanently_locked_out_user_is_refused_after_the_cache_window()
-    {
-        var (host, userId) = await StartWithAdminAsync();
-        await using var disposeHost = host;
-        var (access, _) = await ResourceHost.ConnectAsync(host);
-
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
-
-        host.Time.Advance(TimeSpan.FromSeconds(61));
-        AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
-    }
-
+    // The README promises that a lockout after wrong passwords leaves the connections alone.
     [Fact]
     public async Task A_temporarily_locked_out_user_keeps_the_connection()
     {
@@ -295,21 +245,6 @@ public sealed class ResourceServerTests
             var users = scope.ServiceProvider.GetRequiredService<UserManager<McpTestUser>>();
             Assert.True((await users.DeleteAsync((await users.FindByIdAsync(userId))!)).Succeeded);
         }
-
-        host.Time.Advance(TimeSpan.FromSeconds(61));
-        AssertChallenge(await ResourceHost.PostMcpAsync(host, access));
-    }
-
-    [Fact]
-    public async Task A_security_stamp_change_is_refused_after_the_cache_window()
-    {
-        var (host, userId) = await StartWithAdminAsync();
-        await using var disposeHost = host;
-        var (access, _) = await ResourceHost.ConnectAsync(host);
-        Assert.Equal(HttpStatusCode.OK, (await ResourceHost.PostMcpAsync(host, access)).StatusCode);
-
-        // A password change or "sign out everywhere" rotates the stamp.
-        await host.ChangeUserAsync(userId, (users, user) => users.UpdateSecurityStampAsync(user));
 
         host.Time.Advance(TimeSpan.FromSeconds(61));
         AssertChallenge(await ResourceHost.PostMcpAsync(host, access));

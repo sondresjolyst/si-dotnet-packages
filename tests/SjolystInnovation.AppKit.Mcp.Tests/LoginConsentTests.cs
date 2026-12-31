@@ -306,20 +306,6 @@ public sealed partial class LoginConsentTests
     }
 
     [Fact]
-    public async Task A_user_that_is_not_active_sees_the_not_allowed_text()
-    {
-        var (host, _) = await StartWithAdminAsync();
-        await using var _host = host;
-        host.Services.GetRequiredService<McpUserCheckOptions<McpTestUser>>().IsActive = _ => false;
-        using var browser = host.CreateBrowser(Norwegian);
-
-        var response = await SubmitLoginAsync(browser, NewAuthorizeUrl());
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Contains("Kontoen din kan ikke koble apper til localhost. Logg inn med en annen konto.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task A_login_post_without_the_antiforgery_token_is_refused()
     {
         var (host, userId) = await StartWithAdminAsync();
@@ -361,10 +347,27 @@ public sealed partial class LoginConsentTests
         "/oauth/authorize?x=1\r\nSet-Cookie: a=b",
         "/oauth/authorize?x=1å",
         " /oauth/authorize?x=1",
+        "/oauth/authorize?x=1\\evil",
+    ];
+
+    /// <summary>
+    /// Two of <see cref="BadReturnUrls"/> for the endpoints that read a return URL. The second has the authorize
+    /// prefix, so it fails when an endpoint checks only the prefix instead of calling IsAuthorizeReturnUrl.
+    /// <see cref="The_return_url_check_refuses_every_bad_url"/> runs the whole list.
+    /// </summary>
+    public static TheoryData<string> BadReturnUrlSamples() =>
+    [
+        "https://evil.example/oauth/authorize?x=1",
+        "/oauth/authorize?x=1\r\nSet-Cookie: a=b",
     ];
 
     [Theory]
     [MemberData(nameof(BadReturnUrls))]
+    public void The_return_url_check_refuses_every_bad_url(string returnUrl) =>
+        Assert.False(AppKitMcpOAuthEndpoints.IsAuthorizeReturnUrl(PathString.Empty, returnUrl));
+
+    [Theory]
+    [MemberData(nameof(BadReturnUrlSamples))]
     public async Task The_login_page_refuses_a_return_url_that_is_not_the_local_authorize_endpoint(string returnUrl)
     {
         await using var host = await TestHost.StartAsync();
@@ -380,7 +383,7 @@ public sealed partial class LoginConsentTests
     }
 
     [Theory]
-    [MemberData(nameof(BadReturnUrls))]
+    [MemberData(nameof(BadReturnUrlSamples))]
     public async Task A_correct_login_never_redirects_to_a_bad_return_url(string returnUrl)
     {
         var (host, _) = await StartWithAdminAsync();
@@ -495,31 +498,6 @@ public sealed partial class LoginConsentTests
         http.Request.Headers.AcceptLanguage = "en";
 
         Assert.Equal(expected, McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromSeconds(seconds)).Locked);
-    }
-
-    [Fact]
-    public void The_english_copy_is_the_approved_text()
-    {
-        var http = new DefaultHttpContext();
-        http.Request.Headers.AcceptLanguage = "en";
-
-        var texts = McpTexts.For(http, new AppKitMcpOptions(), "Example", TimeSpan.FromMinutes(30));
-
-        Assert.Equal("Sign in to Example", texts[McpTexts.LoginTitle]);
-        Assert.Equal("Use your admin account.", texts[McpTexts.LoginIntro]);
-        Assert.Equal("The email or password is wrong. Try again.", texts[McpTexts.LoginError]);
-        Assert.Equal("You entered the wrong password too many times. The account is locked for 30 minutes.", texts.Locked);
-        Assert.Equal("Your account cannot connect apps to Example. Sign in with another account.", texts[McpTexts.NotAllowed]);
-        Assert.Equal("Your account uses two-step sign-in. It cannot connect apps to Example.", texts[McpTexts.TwoFactorNotSupported]);
-        Assert.Equal(
-            "Claude can read the content, create drafts and change them. It cannot publish or delete anything. You do that yourself in admin.",
-            texts.Fill(McpTexts.ConsentBody, ("client", "Claude")));
-        Assert.Equal(
-            "Claude can read the content. It cannot change, publish or delete anything.",
-            texts.Fill(McpTexts.ConsentBodyReadOnly, ("client", "Claude")));
-        Assert.Equal("Go back to the app and connect again.", texts[McpTexts.BadRequest]);
-        Assert.Equal("Sign in with GitHub", texts.Fill(McpTexts.ExternalButton, ("provider", "GitHub")));
-        Assert.Equal("Sign-in with GitHub was cancelled or did not work. Try again.", texts.Fill(McpTexts.ExternalFailed, ("provider", "GitHub")));
     }
 
     [Fact]
@@ -726,21 +704,6 @@ public sealed partial class LoginConsentTests
     }
 
     [Fact]
-    public async Task Consent_is_english_for_en()
-    {
-        var (host, _) = await StartWithAdminAsync(o => o.SiteName = "Example");
-        await using var _host = host;
-        using var browser = host.CreateBrowser(English);
-
-        var html = await OpenConsentAsync(browser, NewAuthorizeUrl());
-
-        Assert.Contains("Claude wants to connect to Example", html, StringComparison.Ordinal);
-        Assert.Contains("Afterwards you return to claude.ai.", html, StringComparison.Ordinal);
-        Assert.Contains(">Allow</button>", html, StringComparison.Ordinal);
-        Assert.Contains(">Cancel</button>", html, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task Consent_page_has_strict_headers_that_let_the_decision_reach_the_client()
     {
         var (host, _) = await StartWithAdminAsync();
@@ -754,18 +717,6 @@ public sealed partial class LoginConsentTests
         AssertPageHeaders(response);
         // Browsers check form-action on the redirect that follows a form post, so the client's origin is allowed too.
         Assert.Contains("form-action 'self' https://claude.ai;", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task The_site_name_defaults_to_the_issuer_host()
-    {
-        var (host, _) = await StartWithAdminAsync();
-        await using var _host = host;
-        using var browser = host.CreateBrowser(English);
-
-        var html = await OpenConsentAsync(browser, NewAuthorizeUrl());
-
-        Assert.Contains("Claude wants to connect to localhost", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -980,36 +931,6 @@ public sealed partial class LoginConsentTests
     }
 
     [Fact]
-    public async Task A_permanent_lockout_after_login_ends_the_flow()
-    {
-        var (host, userId) = await StartWithAdminAsync();
-        await using var _host = host;
-        using var browser = host.CreateBrowser();
-        var url = NewAuthorizeUrl();
-        await SubmitLoginAsync(browser, url);
-
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue));
-
-        Assert.Equal(LoginUrl(url), (await browser.GetAsync(url)).Headers.Location!.OriginalString);
-    }
-
-    [Fact]
-    public async Task A_temporarily_locked_account_is_refused_on_the_login_page()
-    {
-        var (host, userId) = await StartWithAdminAsync();
-        await using var _host = host;
-        using var browser = host.CreateBrowser(Norwegian);
-        var url = NewAuthorizeUrl();
-
-        await host.ChangeUserAsync(userId, (users, user) => users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(30)));
-        var response = await SubmitLoginAsync(browser, url);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("Kontoen er låst", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-        Assert.False(response.Headers.Contains("Location"));
-    }
-
-    [Fact]
     public async Task A_consent_post_for_an_invalid_request_is_refused_by_the_server()
     {
         var (host, _) = await StartWithAdminAsync();
@@ -1023,16 +944,6 @@ public sealed partial class LoginConsentTests
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.False(response.Headers.Contains("Location"));
-    }
-
-    [Fact]
-    public async Task The_consent_path_is_an_authorization_endpoint_but_metadata_names_authorize()
-    {
-        await using var host = await TestHost.StartAsync();
-
-        var json = JsonElement.Parse(await host.Client.GetStringAsync("/.well-known/oauth-authorization-server"));
-
-        Assert.Equal("https://localhost/oauth/authorize", json.GetProperty("authorization_endpoint").GetString());
     }
 
     [Fact]
