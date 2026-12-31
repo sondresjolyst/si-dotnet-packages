@@ -91,3 +91,34 @@ jobs:
           for project in src/*/; do
             dotnet pack "$project" --configuration Release --no-build --output artifacts
           done
+
+      - name: Check every published package has a baseline
+        run: |
+          set -euo pipefail
+          missing=0
+          index=$(mktemp)
+          for csproj in src/*/*.csproj; do
+            if grep -q '<PackageValidationBaselineVersion>' "$csproj"; then
+              continue
+            fi
+            id=$(sed -n 's:.*<PackageId>\([^<]*\)</PackageId>.*:\1:p' "$csproj" | head -n 1)
+            if [ -z "$id" ]; then
+              echo "::error file=$csproj::No PackageId found."
+              missing=1
+              continue
+            fi
+            lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+            status=$(curl -sS --retry 3 -o "$index" -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/$lower/index.json")
+            case "$status" in
+              404) echo "$id has no release on NuGet yet." ;;
+              200)
+                echo "::error file=$csproj::$id is on NuGet but has no PackageValidationBaselineVersion. Set it to the newest release."
+                missing=1
+                ;;
+              *)
+                echo "::error file=$csproj::NuGet answered $status for $id."
+                missing=1
+                ;;
+            esac
+          done
+          exit "$missing"
