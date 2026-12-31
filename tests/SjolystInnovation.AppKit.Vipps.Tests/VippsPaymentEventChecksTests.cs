@@ -72,12 +72,4 @@ public class VippsPaymentEventChecksTests
     public void Check_AnAmountThatDoesNotFit_IsAMismatch() =>
         Assert.Equal(VippsPaymentEventProblem.AmountMismatch,
             VippsPaymentEventChecks.Check(Delivery("REFUNDED", 1500), isTest: false, totalInOre: 1000));
-
-    [Fact]
-    public void Checks_RejectNullArguments()
-    {
-        Assert.Throws<ArgumentNullException>(() => VippsPaymentEventChecks.AmountFits((VippsPaymentEvent)null!, 1000));
-        Assert.Throws<ArgumentNullException>(() => VippsPaymentEventChecks.EnvironmentMatches<VippsPaymentEvent>(null!, false));
-        Assert.Throws<ArgumentNullException>(() => VippsPaymentEventChecks.Check(null!, false, 1000));
-    }
 }

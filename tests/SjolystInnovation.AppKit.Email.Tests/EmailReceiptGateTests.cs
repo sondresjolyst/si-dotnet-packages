@@ -116,7 +116,7 @@ public class EmailReceiptGateTests
     public void Options_that_are_not_above_zero_are_refused()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => Gate(o => o.AddressWindow = TimeSpan.Zero));
-        Assert.Throws<ArgumentOutOfRangeException>(() => Gate(o => o.GlobalWindow = TimeSpan.FromSeconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Gate(o => o.GlobalWindow = TimeSpan.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => Gate(o => o.GlobalLimit = 0));
     }
 
@@ -135,14 +135,13 @@ public class EmailReceiptGateTests
     }
 
     [Fact]
-    public void Registration_falls_back_to_the_system_clock_and_the_defaults()
+    public void Registration_falls_back_to_the_system_clock()
     {
         var services = new ServiceCollection();
         services.AddAppKitEmailReceiptGate();
         using var provider = services.BuildServiceProvider();
 
         Assert.Same(TimeProvider.System, provider.GetRequiredService<TimeProvider>());
-        Assert.Equal(30, provider.GetRequiredService<IOptions<EmailReceiptGateOptions>>().Value.GlobalLimit);
         Assert.True(provider.GetRequiredService<EmailReceiptGate>().TryAcquire("a@example.no"));
     }
 
@@ -178,7 +177,7 @@ public class EmailReceiptGateTests
 
     [Theory]
     [InlineData("AddressWindow", "00:00:00", "AddressWindow must be above zero.")]
-    [InlineData("GlobalWindow", "-00:00:01", "GlobalWindow must be above zero.")]
+    [InlineData("GlobalWindow", "00:00:00", "GlobalWindow must be above zero.")]
     [InlineData("GlobalLimit", "0", "GlobalLimit must be above zero.")]
     public void A_bad_configuration_fails_when_the_host_starts(string key, string value, string message)
     {

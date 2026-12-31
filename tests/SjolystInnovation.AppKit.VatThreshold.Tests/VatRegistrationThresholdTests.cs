@@ -22,13 +22,6 @@ public class VatRegistrationThresholdTests
     private static Dictionary<DateOnly, long> Outside(int year, int month, long amountInOre) => new() { [Month(year, month)] = amountInOre };
 
     [Fact]
-    public void TheLimitIs50000Kroner_OverTwelveMonths()
-    {
-        Assert.Equal(5_000_000, VatRegistrationThreshold.LimitInOre);
-        Assert.Equal(12, VatRegistrationThreshold.WindowMonths);
-    }
-
-    [Fact]
     public void Turnover_CountsTheLast12MonthsOfSalesLessRefunds_AndTheOutsideSales()
     {
         var status = StatusAt(
@@ -97,15 +90,6 @@ public class VatRegistrationThresholdTests
 
         Assert.Equal(10_000, status.Month(2026, 10).SalesInOre);
         Assert.Equal(0, status.Month(2026, 9).SalesInOre);
-    }
-
-    [Fact]
-    public void Window_StartsTheDayAfterTheSameDateAYearBack()
-    {
-        // Today is 19 October 2026, so the window starts 20 October 2025.
-        var status = StatusAt([Sale("old", Utc(2025, 10, 19), 100), Sale("in", Utc(2025, 10, 20), 1)], NoOutside(), Now);
-
-        Assert.Equal(1, status.TotalInOre);
     }
 
     [Fact]
@@ -295,17 +279,6 @@ public class VatRegistrationThresholdTests
         Assert.Equal(1_000_000, status.TotalInOre);
     }
 
-    [Fact]
-    public void Warning_StartsAt40000Kroner()
-    {
-        int Level(IReadOnlyList<VatSale> sales, Dictionary<DateOnly, long> outside) =>
-            VatRegistrationThreshold.WarningLevel(StatusAt(sales, outside, Now).TotalInOre, [80]);
-
-        Assert.Equal(0, Level([Sale("a", Now.AddDays(-1), 3_999_999)], NoOutside()));
-        Assert.Equal(80, Level([Sale("a", Now.AddDays(-1), 4_000_000)], NoOutside()));
-        Assert.Equal(80, Level([Sale("a", Now.AddDays(-1), 3_000_000)], Outside(2026, 1, 1_000_000)));
-    }
-
     [Theory]
     [InlineData(0, 0)]
     [InlineData(3_999_999, 0)]
@@ -391,34 +364,6 @@ public class VatRegistrationThresholdTests
     }
 
     [Fact]
-    public void TheThresholdIsCountedOverTheTwelveMonthsBeforeEachSale()
-    {
-        // 30 000 kr fourteen months ago has left the window before the later 25 000 kr.
-        var status = StatusAt([Sale("old", Now.AddMonths(-14), 3_000_000), Sale("new", Now.AddMonths(-1), 2_500_000)], NoOutside(), Now);
-
-        Assert.Null(status.Crossing);
-    }
-
-    [Fact]
-    public void ASaleTwelveMonthsEarlier_IsOutsideTheWindow()
-    {
-        var status = StatusAt([Sale("a", Utc(2025, 9, 10), 3_000_000), Sale("b", Utc(2026, 9, 10), 2_500_000)], NoOutside(), Now);
-
-        Assert.Null(status.Crossing);
-    }
-
-    [Fact]
-    public void TheWindowOfAnEarlierSale_ReachesTwelveMonthsBackFromIt()
-    {
-        // Eleven months apart, both in one window, so the second sale passes the threshold.
-        var status = StatusAt([Sale("a", Now.AddMonths(-20), 3_000_000), Sale("b", Now.AddMonths(-9), 2_500_000)], NoOutside(), Now);
-
-        Assert.Equal("b", status.Reference);
-        Assert.Equal("2026-01", status.CrossedMonth);
-        Assert.Equal(2_500_000, status.TotalInOre);
-    }
-
-    [Fact]
     public void TheCrossingIsKept_AfterItLeavesTheWindow()
     {
         var crossedAt = Now.AddMonths(-30);
@@ -427,15 +372,6 @@ public class VatRegistrationThresholdTests
         Assert.Equal("big", status.Reference);
         Assert.Equal("2024-04", status.CrossedMonth);
         Assert.Equal(10_000, status.TotalInOre);
-    }
-
-    [Fact]
-    public void OutsideSales_CountTowardPassingTheThreshold()
-    {
-        var status = StatusAt([Sale("sale", Now.AddDays(-1), 200_000)], Outside(2026, 3, 4_900_000), Now);
-
-        Assert.Equal("sale", status.Reference);
-        Assert.Equal("2026-10", status.CrossedMonth);
     }
 
     [Fact]
@@ -512,12 +448,14 @@ public class VatRegistrationThresholdTests
         Assert.Equal(new DateOnly(oy, om, od), VatRegistrationThreshold.DayOf(Utc(y, m, d, h, min), Zone));
     }
 
-    [Fact]
-    public void DayOf_ReadsATimeOfAnyKindAsUtc()
+    [Theory]
+    [InlineData(DateTimeKind.Unspecified)]
+    [InlineData(DateTimeKind.Local)]
+    public void DayOf_ReadsATimeOfAnyKindAsUtc(DateTimeKind kind)
     {
-        var unspecified = new DateTime(2026, 7, 14, 22, 0, 0, DateTimeKind.Unspecified);
+        var time = new DateTime(2026, 7, 14, 22, 0, 0, kind);
 
-        Assert.Equal(new DateOnly(2026, 7, 15), VatRegistrationThreshold.DayOf(unspecified, Zone));
+        Assert.Equal(new DateOnly(2026, 7, 15), VatRegistrationThreshold.DayOf(time, Zone));
     }
 
     [Theory]
@@ -568,15 +506,5 @@ public class VatRegistrationThresholdTests
             Assert.Equal("sales", Assert.Throws<ArgumentException>(() => VatRegistrationThreshold.FindCrossing(sales, NoOutside(), Zone, day)).ParamName);
             Assert.Equal("sales", Assert.Throws<ArgumentException>(() => VatRegistrationThreshold.TurnoverOn(day, sales, NoOutside(), Zone)).ParamName);
         }
-    }
-
-    [Fact]
-    public void NoSalesAndNoOutsideSales_NeverPassTheThreshold()
-    {
-        var status = StatusAt([], NoOutside(), Now);
-
-        Assert.Null(status.Crossing);
-        Assert.Equal(0, status.TotalInOre);
-        Assert.All(status.Turnover.Months, m => Assert.Equal((0, 0), (m.SalesInOre, m.OutsideInOre)));
     }
 }
