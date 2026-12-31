@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.4.0...SjolystInnovation.AppKit.Mcp-v0.4.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **mcp:** expire client metadata cache entries by the registered TimeProvider ([#258](https://github.com/sondresjolyst/si-dotnet-packages/issues/258)) ([fd39522](https://github.com/sondresjolyst/si-dotnet-packages/commit/fd3952256a78a6fc20c6b744c35dfc6ca8d6a449)), closes [#253](https://github.com/sondresjolyst/si-dotnet-packages/issues/253) [#254](https://github.com/sondresjolyst/si-dotnet-packages/issues/254)
+
 ## [0.4.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Mcp-v0.3.0...SjolystInnovation.AppKit.Mcp-v0.4.0) (2026-12-22)
 
 
