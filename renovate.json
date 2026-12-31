@@ -2,5 +2,35 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>sondresjolyst/si-renovate-config"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Move each package's validation baseline to its newest release on NuGet",
+      "managerFilePatterns": [
+        "/^src/[^/]+/[^/]+\\.csproj$/"
+      ],
+      "matchStrings": [
+        "<PackageId>(?<depName>[^<]+)</PackageId>[\\s\\S]*?<PackageValidationBaselineVersion>(?<currentValue>[^<]+)</PackageValidationBaselineVersion>"
+      ],
+      "datasourceTemplate": "nuget",
+      "depTypeTemplate": "package-validation-baseline"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Our own releases need no waiting period, and pack in CI checks each move. The build type keeps release-please from making a release for a baseline move",
+      "matchDepTypes": [
+        "package-validation-baseline"
+      ],
+      "schedule": [
+        "at any time"
+      ],
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
+      "groupName": "package validation baselines",
+      "semanticCommitType": "build",
+      "semanticCommitScope": "packages"
+    }
   ]
 }
