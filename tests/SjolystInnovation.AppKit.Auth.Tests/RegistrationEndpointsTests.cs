@@ -1290,11 +1290,13 @@ public sealed class RegistrationEndpointsTests : IAsyncDisposable
         Assert.Equal(2, _emails.AlreadyRegistered.Count);
     }
 
-    [Fact]
-    public async Task The_notice_cooldown_is_kept_in_the_database_and_ends_with_the_cooldown()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_notice_cooldown_is_kept_in_the_database_and_ends_with_the_cooldown(bool verified)
     {
         await StartAsync(o => o.ResendCooldown = TimeSpan.FromMinutes(5));
-        await SeedAsync("taken", verified: true);
+        await SeedAsync("taken", verified);
 
         await RegisterAsync(Body("taken@example.invalid"));
         _time.Advance(TimeSpan.FromMinutes(4));
