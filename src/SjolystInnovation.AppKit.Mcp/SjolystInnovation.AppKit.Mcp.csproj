@@ -4,7 +4,7 @@
     <!-- x-release-please-start-version -->
     <Version>0.4.1</Version>
     <!-- x-release-please-end -->
-    <PackageValidationBaselineVersion>0.4.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>0.4.1</PackageValidationBaselineVersion>
     <Description>An OAuth 2.1 authorization server and an MCP endpoint for ASP.NET Core Identity apps, so AI clients can work with an app's content as an admin user.</Description>
     <PackageTags>mcp;oauth;openiddict;model-context-protocol</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
