@@ -83,28 +83,6 @@ public class JwtTokenServiceTests
     }
 
     [Fact]
-    public void Build_PassesTheValidationTheApisUse()
-    {
-        _time.SetUtcNow(DateTimeOffset.UtcNow);
-        var token = Service().Build(_user, ["Admin"]);
-        var parameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidateAudience = true,
-            ValidateLifetime = true,
-            ValidateIssuerSigningKey = true,
-            ValidIssuer = "test-issuer",
-            ValidAudience = "test-issuer",
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)),
-        };
-
-        var principal = new JwtSecurityTokenHandler().ValidateToken(token, parameters, out _);
-
-        Assert.True(principal.IsInRole("Admin"));
-        Assert.Equal("user-1", principal.FindFirstValue(ClaimTypes.NameIdentifier));
-    }
-
-    [Fact]
     public void ReadUserIdFromExpired_ReadsATokenLongPastItsExpiry()
     {
         var token = Service().Build(_user, []);

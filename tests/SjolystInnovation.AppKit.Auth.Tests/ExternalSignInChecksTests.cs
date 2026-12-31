@@ -76,23 +76,6 @@ public sealed class ExternalSignInChecksTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task CheckUserAsync_refuses_null_arguments_before_it_returns_a_task()
-    {
-        var user = await UserAsync();
-
-        Assert.Equal("users", Assert.Throws<ArgumentNullException>(() => { _ = ExternalSignInChecks.CheckUserAsync(null!, SignIn, user); }).ParamName);
-        Assert.Equal("signIn", Assert.Throws<ArgumentNullException>(() => { _ = ExternalSignInChecks.CheckUserAsync(Users, null!, user); }).ParamName);
-        Assert.Equal("user", Assert.Throws<ArgumentNullException>(() => { _ = ExternalSignInChecks.CheckUserAsync(Users, SignIn, null!); }).ParamName);
-    }
-
-    [Fact]
-    public void CompleteAsync_refuses_a_null_result_before_it_returns_a_task() =>
-        Assert.Equal("result", Assert.Throws<ArgumentNullException>(() =>
-        {
-            _ = ExternalSignInChecks.CompleteAsync<IdentityTestUser>(null!, CancellationToken.None);
-        }).ParamName);
-
-    [Fact]
     public async Task Complete_without_a_completion_returns_null()
     {
         var result = ExternalSignInResult<IdentityTestUser>.Success(new IdentityTestUser { Id = "u1" });

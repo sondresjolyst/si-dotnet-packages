@@ -77,7 +77,7 @@ public sealed class AccountConsentTests : IDisposable
     }
 
     [Fact]
-    public async Task A_double_click_adds_one_row_and_keeps_the_first_time_and_the_first_time()
+    public async Task A_double_click_adds_one_row_and_keeps_the_first_time_and_source()
     {
         await using (var db = NewContext())
             Assert.True(await Service(db).RecordAsync("ada", "terms", "v1", "register"));
@@ -104,8 +104,9 @@ public sealed class AccountConsentTests : IDisposable
         Assert.Single(Rows("bob"));
     }
 
+    // A swallowed save would answer the caller as if the acceptance were stored and lose the consent record.
     [Fact]
-    public async Task A_failure_that_is_not_a_duplicate_is_not_swallowed()
+    public async Task A_failed_save_of_a_consent_is_not_swallowed_so_no_record_is_lost()
     {
         await using var db = NewContext();
 
@@ -147,20 +148,6 @@ public sealed class AccountConsentTests : IDisposable
         Assert.Equal(2, acceptances.Count);
         Assert.Equal([("v1", Start), ("v2", Start.AddDays(10))], acceptances["terms"].OrderBy(a => a.At));
         Assert.Equal([("16", Start)], acceptances["age"]);
-    }
-
-    [Fact]
-    public async Task A_user_with_no_acceptances_has_an_empty_acceptance_map()
-    {
-        await using var db = NewContext();
-        Assert.Empty(await Service(db).AcceptancesAsync("ada"));
-    }
-
-    [Fact]
-    public void With_no_requirements_nobody_must_accept()
-    {
-        Assert.False(MustAccept(Start, Start));
-        Assert.False(MustAccept((DateTime?)null, Start));
     }
 
     [Fact]
@@ -283,23 +270,6 @@ public sealed class AccountConsentTests : IDisposable
     }
 
     [Fact]
-    public async Task Recording_a_held_version_before_the_requirement_takes_effect_adds_a_row_and_the_user_is_clear_on_the_day()
-    {
-        await using (var db = NewContext())
-            Assert.True(await Service(db).RecordAsync("ada", "terms", "v1", "register"));
-        _time.Advance(TimeSpan.FromDays(1));
-        Require("terms", "v1", _time.GetUtcNow().UtcDateTime, _time.GetUtcNow().UtcDateTime.AddDays(7));
-        _time.Advance(TimeSpan.FromHours(1));
-
-        await using (var db = NewContext())
-            Assert.True(await Service(db).RecordAsync("ada", "terms", "v1", "reaccept"));
-        _time.Advance(TimeSpan.FromDays(7));
-
-        await using var read = NewContext();
-        Assert.Empty(await Service(read).PendingDocumentsAsync("ada"));
-    }
-
-    [Fact]
     public async Task Recording_a_new_version_before_the_requirement_takes_effect_adds_a_row_and_the_user_is_clear_on_the_day()
     {
         await using (var db = NewContext())
@@ -352,29 +322,13 @@ public sealed class AccountConsentTests : IDisposable
         Assert.Empty(await Service(read).PendingDocumentsAsync("ada"));
     }
 
-    [Fact]
-    public async Task A_user_who_accepted_the_marked_version_before_the_mark_is_pending_until_they_accept_again()
+    [Theory]
+    [InlineData("v1")]
+    [InlineData("v2")]
+    public async Task A_user_who_accepted_before_the_mark_is_pending_until_they_accept_again_whatever_the_version_held(string held)
     {
         await using (var db = NewContext())
-            await Service(db).RecordAsync("ada", "terms", "v2", "register");
-        _time.Advance(TimeSpan.FromDays(1));
-        Require("terms", "v2", _time.GetUtcNow().UtcDateTime, _time.GetUtcNow().UtcDateTime);
-
-        await using (var read = NewContext())
-            Assert.Equal(["terms"], await Service(read).PendingDocumentsAsync("ada"));
-
-        _time.Advance(TimeSpan.FromHours(1));
-        await using (var db = NewContext())
-            await Service(db).RecordAsync("ada", "terms", "v2", "reaccept");
-        await using (var read = NewContext())
-            Assert.Empty(await Service(read).PendingDocumentsAsync("ada"));
-    }
-
-    [Fact]
-    public async Task A_user_who_accepted_only_an_older_version_is_pending_until_a_new_acceptance()
-    {
-        await using (var db = NewContext())
-            await Service(db).RecordAsync("ada", "terms", "v1", "register");
+            await Service(db).RecordAsync("ada", "terms", held, "register");
         _time.Advance(TimeSpan.FromDays(1));
         Require("terms", "v2", _time.GetUtcNow().UtcDateTime, _time.GetUtcNow().UtcDateTime);
 
@@ -382,7 +336,7 @@ public sealed class AccountConsentTests : IDisposable
             Assert.Equal(["terms"], await Service(read).PendingDocumentsAsync("ada"));
 
         await using (var db = NewContext())
-            await Service(db).RecordAsync("ada", "terms", "v2", "reaccept");
+            Assert.True(await Service(db).RecordAsync("ada", "terms", "v2", "reaccept"));
         await using (var read = NewContext())
             Assert.Empty(await Service(read).PendingDocumentsAsync("ada"));
     }

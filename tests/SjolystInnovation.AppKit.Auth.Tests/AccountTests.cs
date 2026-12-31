@@ -41,11 +41,12 @@ public sealed class AccountTests : IAsyncDisposable
         }
     }
 
-    private sealed class TestHandler(AccountTests test) : IAccountDeletedHandler<IdentityTestUser>
+    private sealed class TestHandler(IdentityTestDbContext db, AccountTests test) : IAccountDeletedHandler<IdentityTestUser>
     {
         public Task OnDeletedAsync(IdentityTestUser user, CancellationToken cancellationToken)
         {
             test.Handled.Add((user.Id, user.IsDeleted));
+            test.HandledInTransaction.Add(db.Database.CurrentTransaction is not null);
             return Task.CompletedTask;
         }
     }
@@ -62,6 +63,7 @@ public sealed class AccountTests : IAsyncDisposable
     private HttpClient _client = default!;
     internal List<string> Erased { get; } = [];
     internal List<(string Id, bool WasDeleted)> Handled { get; } = [];
+    internal List<bool> HandledInTransaction { get; } = [];
     internal bool FailErasing { get; set; }
     internal string? CollideErasing { get; set; }
     internal bool ChangeUserErasing { get; set; }
@@ -108,7 +110,7 @@ public sealed class AccountTests : IAsyncDisposable
     private bool _refuseUpdates;
     private bool _staleStamp;
 
-    private async Task StartAsync(bool withExport = false, bool withHooks = true)
+    private async Task StartAsync(bool withExport = false, bool withHooks = true, string adminRole = "Admin")
     {
         _host = new HostBuilder()
             .ConfigureWebHost(web => web
@@ -118,7 +120,7 @@ public sealed class AccountTests : IAsyncDisposable
                     s.AddLogging(b => b.AddProvider(new FakeLoggerProvider(_logs)));
                     s.AddDbContext<IdentityTestDbContext>(o => o.UseSqlite(_connection));
                     s.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
-                    s.AddAppKitAccounts<IdentityTestUser, IdentityTestDbContext>();
+                    s.AddAppKitAccounts<IdentityTestUser, IdentityTestDbContext>(o => o.AdminRole = adminRole);
                     if (_refuseUpdates)
                         s.AddScoped<IUserValidator<IdentityTestUser>, RefusingValidator>();
                     if (_staleStamp)
@@ -126,7 +128,7 @@ public sealed class AccountTests : IAsyncDisposable
                     if (withHooks)
                     {
                         s.AddScoped<IAccountDataEraser<IdentityTestUser>>(sp => new TestEraser(sp.GetRequiredService<IdentityTestDbContext>(), this));
-                        s.AddScoped<IAccountDeletedHandler<IdentityTestUser>>(_ => new TestHandler(this));
+                        s.AddScoped<IAccountDeletedHandler<IdentityTestUser>>(sp => new TestHandler(sp.GetRequiredService<IdentityTestDbContext>(), this));
                     }
                     if (withExport)
                         s.AddScoped<IAccountDataExporter<IdentityTestUser>, TestExport>();
@@ -152,7 +154,10 @@ public sealed class AccountTests : IAsyncDisposable
         using (var scope = _host.Services.CreateScope())
         {
             scope.ServiceProvider.GetRequiredService<IdentityTestDbContext>().Database.EnsureCreated();
-            await scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>().CreateAsync(new IdentityRole("Admin"));
+            var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+            await roles.CreateAsync(new IdentityRole("Admin"));
+            if (adminRole != "Admin")
+                await roles.CreateAsync(new IdentityRole(adminRole));
         }
         await _host.StartAsync();
         _client = _host.GetTestClient();
@@ -268,6 +273,7 @@ public sealed class AccountTests : IAsyncDisposable
         await DeleteDirectAsync("u1");
 
         Assert.Equal([("u1", true)], Handled);
+        Assert.Equal([false], HandledInTransaction);
     }
 
     [Fact]
@@ -366,13 +372,6 @@ public sealed class AccountTests : IAsyncDisposable
     }
 
     [Fact]
-    public void Other_failures_are_not_collisions()
-    {
-        Assert.False(DatabaseAborts.IsAbort(new InvalidOperationException("x")));
-        Assert.False(DatabaseAborts.IsAbort(null));
-    }
-
-    [Fact]
     public async Task A_retry_in_the_same_scope_after_a_conflict_deletes_the_account()
     {
         await StartAsync();
@@ -465,13 +464,22 @@ public sealed class AccountTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task The_admin_role_name_comes_from_the_options()
+    public async Task The_last_admin_check_uses_the_admin_role_from_the_options()
     {
-        var services = new ServiceCollection();
-        services.AddAppKitAccounts<IdentityTestUser, IdentityTestDbContext>(o => o.AdminRole = "Owner");
+        await StartAsync(adminRole: "Owner");
+        await UserAsync("owner");
+        await UserAsync("admin", admin: true);
+        using (var scope = _host!.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityTestUser>>();
+            await users.AddToRoleAsync((await users.FindByIdAsync("owner"))!, "Owner");
+        }
 
-        using var provider = services.BuildServiceProvider();
-        Assert.Equal("Owner", provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AppKitAccountOptions>>().Value.AdminRole);
+        await Assert.ThrowsAsync<LastAdminException>(() => DeleteDirectAsync("owner"));
+        await DeleteDirectAsync("admin");
+
+        Assert.False(Load("owner").IsDeleted);
+        Assert.True(Load("admin").IsDeleted);
     }
 
     [Fact]

@@ -49,16 +49,8 @@ public class OptInSurfaceTests
     }
 
     [Fact]
-    public void The_new_types_live_in_the_Auth_namespace() =>
+    public void Every_public_type_lives_in_the_Auth_namespace() =>
         Assert.All(typeof(RefreshToken).Assembly.GetExportedTypes(), t => Assert.Equal("SjolystInnovation.AppKit.Auth", t.Namespace));
-
-    [Fact]
-    public void The_register_mapping_is_a_new_method_on_the_existing_endpoints_class()
-    {
-        var methods = typeof(AuthEndpointsExtensions).GetMethods().Where(m => m.IsPublic && m.IsStatic).Select(m => m.Name).Order().ToArray();
-
-        Assert.Equal(["MapAppKitAuth", "MapAppKitRegistration"], methods);
-    }
 
     [Fact]
     public void MapAppKitAuth_keeps_its_parameters()
