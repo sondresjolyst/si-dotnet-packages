@@ -6,6 +6,7 @@
 
 ```sh
 dotnet build
+dotnet pack --output artifacts
 dotnet run --project tests/SjolystInnovation.AppKit.AdminStats.Tests
 dotnet run --project tests/SjolystInnovation.AppKit.Auth.Tests
 dotnet run --project tests/SjolystInnovation.AppKit.Consent.Tests

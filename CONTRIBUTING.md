@@ -7,6 +7,7 @@ an issue first to agree on the approach.
 
 ```sh
 dotnet build
+dotnet pack --output artifacts
 dotnet run --project tests/SjolystInnovation.AppKit.AdminStats.Tests
 dotnet run --project tests/SjolystInnovation.AppKit.Auth.Tests
 dotnet run --project tests/SjolystInnovation.AppKit.Consent.Tests
@@ -40,6 +41,16 @@ build and tests on every pull request.
 - A new area is a new package named `SjolystInnovation.AppKit.<Area>`, in `src/` with its tests in
   `tests/`, and a namespace of the same name.
 - Versions come from release-please, based on Conventional Commits. Do not edit `<Version>` by hand.
+
+## Public API checks
+
+`dotnet pack` compares each package with the release in its `<PackageValidationBaselineVersion>`,
+and fails on a removed or changed public member. Renovate moves the baseline to each new release on
+NuGet. A new package gets the property after its first release.
+
+For an intended breaking change, run `dotnet pack src/<package> -p:ApiCompatGenerateSuppressionFile=true`
+and commit the `CompatibilitySuppressions.xml` it writes, together with a `!` commit. Delete that file
+in the Renovate pull request that moves the baseline to the breaking release.
 
 ## Commits
 
