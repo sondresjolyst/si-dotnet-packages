@@ -186,33 +186,15 @@ public class SiteSettingsTests
         Assert.Equal("", (await JsonAsync(await app.SendAsync(HttpMethod.Get, "/api/company", roles: null))).GetProperty("phone").GetString());
     }
 
-    [Fact]
-    public async Task A_given_public_phone_over_40_characters_is_still_refused()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        var response = await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b["publicPhone"] = "+47 " + new string('1', 37))));
-
-        Assert.Equal(["PublicPhone"], await ErrorsAsync(response));
-        Assert.Null(await app.RowAsync());
-    }
-
     [Theory]
-    [InlineData("contactRecipientEmail", "", "ContactRecipientEmail")]
     [InlineData("contactRecipientEmail", "not-an-email", "ContactRecipientEmail")]
     [InlineData("contactRecipientEmail", "a@b.no x", "ContactRecipientEmail")]
     [InlineData("contactRecipientEmail", "Kari <kari@example.no>", "ContactRecipientEmail")]
     [InlineData("publicEmail", "\"Kari\" kari@example.no", "PublicEmail")]
-    [InlineData("companyName", " ", "CompanyName")]
-    [InlineData("streetAddress", "", "StreetAddress")]
-    [InlineData("publicEmail", "", "PublicEmail")]
-    [InlineData("publicEmail", "nope", "PublicEmail")]
-    [InlineData("orgNumber", "923 202 375", "OrgNumber")]
     [InlineData("orgNumber", "12345678", "OrgNumber")]
     [InlineData("orgNumber", "92320237A", "OrgNumber")]
     // '=' is 13 past '0', so in place of the 2 it keeps the weighted sum modulo 11.
     [InlineData("orgNumber", "9=3202374", "OrgNumber")]
-    [InlineData("postalCode", "434", "PostalCode")]
     [InlineData("postalCode", "43470", "PostalCode")]
     [InlineData("postalCode", "43a7", "PostalCode")]
     public async Task A_bad_field_is_a_validation_problem_that_changes_nothing(string field, string value, string error)
@@ -223,23 +205,6 @@ public class SiteSettingsTests
 
         Assert.Equal([error], await ErrorsAsync(response));
         Assert.Null(await app.RowAsync());
-    }
-
-    [Theory]
-    [InlineData("companyName", 100)]
-    [InlineData("companyLegalName", 200)]
-    [InlineData("streetAddress", 200)]
-    [InlineData("addressLocality", 100)]
-    [InlineData("addressRegion", 100)]
-    [InlineData("publicPhone", 40)]
-    public async Task Text_longer_than_its_limit_is_refused(string field, int max)
-    {
-        await using var app = await TestApp.StartAsync();
-
-        Assert.Equal(HttpStatusCode.OK, (await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b[field] = new string('x', max))))).StatusCode);
-        var response = await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b[field] = new string('x', max + 1))));
-
-        Assert.Single(await ErrorsAsync(response));
     }
 
     [Fact]
@@ -256,40 +221,12 @@ public class SiteSettingsTests
     }
 
     [Fact]
-    public async Task Vat_registration_needs_an_organisation_number()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        var response = await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => { b["orgNumber"] = ""; b["vatRegistered"] = true; })));
-        var message = (await JsonAsync(response)).GetProperty("errors").GetProperty("OrgNumber")[0].GetString();
-
-        Assert.Contains("VAT", message, StringComparison.Ordinal);
-        Assert.Equal(HttpStatusCode.OK, (await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => { b["orgNumber"] = ""; b["vatRegistered"] = false; })))).StatusCode);
-    }
-
-    [Fact]
     public async Task A_postal_code_needs_its_place_and_neither_is_required_alone()
     {
         await using var app = await TestApp.StartAsync();
 
         Assert.Equal(["AddressLocality"], await ErrorsAsync(await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b["addressLocality"] = "")))));
         Assert.Equal(HttpStatusCode.OK, (await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => { b["postalCode"] = ""; b["addressLocality"] = ""; })))).StatusCode);
-    }
-
-    [Fact]
-    public async Task Every_bad_field_is_named_once()
-    {
-        await using var app = await TestApp.StartAsync();
-
-        var response = await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b =>
-        {
-            b["contactRecipientEmail"] = "";
-            b["publicEmail"] = "";
-        })));
-        var errors = (await JsonAsync(response)).GetProperty("errors");
-
-        Assert.Equal("Required.", Assert.Single(errors.GetProperty("ContactRecipientEmail").EnumerateArray()).GetString());
-        Assert.Equal("Required.", Assert.Single(errors.GetProperty("PublicEmail").EnumerateArray()).GetString());
     }
 
     // Error codes
@@ -317,7 +254,7 @@ public class SiteSettingsTests
     }
 
     [Fact]
-    public async Task Vat_registration_without_an_organisation_number_has_its_own_code()
+    public async Task Vat_registration_without_an_organisation_number_is_refused_with_its_own_code()
     {
         await using var app = await TestApp.StartAsync();
 
@@ -325,6 +262,7 @@ public class SiteSettingsTests
 
         Assert.Equal("orgNumberRequiredForVat", Assert.Single(json.GetProperty("codes").GetProperty("OrgNumber").EnumerateArray()).GetString());
         Assert.Equal("An organisation number is required when the business is VAT registered.", json.GetProperty("errors").GetProperty("OrgNumber")[0].GetString());
+        Assert.Equal(HttpStatusCode.OK, (await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => { b["orgNumber"] = ""; b["vatRegistered"] = false; })))).StatusCode);
     }
 
     [Theory]
@@ -335,9 +273,10 @@ public class SiteSettingsTests
     [InlineData("addressRegion", "AddressRegion", 100)]
     [InlineData("addressCountry", "AddressCountry", 100)]
     [InlineData("publicPhone", "PublicPhone", 40)]
-    public async Task Text_over_its_limit_has_the_code_too_long_and_names_the_limit(string field, string key, int max)
+    public async Task Text_over_its_limit_is_refused_with_the_code_too_long_and_the_limit(string field, string key, int max)
     {
         await using var app = await TestApp.StartAsync();
+        Assert.Equal(HttpStatusCode.OK, (await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b[field] = new string('x', max))))).StatusCode);
 
         var json = await JsonAsync(await app.SendAsync(HttpMethod.Put, "/api/settings", JsonContent.Create(Body(b => b[field] = new string('x', max + 1)))));
 

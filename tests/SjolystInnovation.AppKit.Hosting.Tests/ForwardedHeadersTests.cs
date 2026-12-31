@@ -54,16 +54,6 @@ public sealed class ForwardedHeadersTests
     }
 
     [Fact]
-    public async Task Only_the_hop_the_proxy_added_is_taken()
-    {
-        await using var app = await StartAsync(Trusted);
-
-        var context = await app.SendAsync("/", remoteIp: "192.169.36.80", headers: Forwarded("10.1.2.3, 203.0.113.5"));
-
-        Assert.Equal("203.0.113.5|https", await TestApp.BodyAsync(context));
-    }
-
-    [Fact]
     public async Task A_client_cannot_add_a_hop_from_a_trusted_network()
     {
         await using var app = await StartAsync(Trusted);

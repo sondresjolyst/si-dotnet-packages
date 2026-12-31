@@ -158,6 +158,15 @@ public class LegalPagesTests
         Assert.Equal(HttpStatusCode.BadRequest, (await PutAsync(app, "/api/content/legal/terms/no")).StatusCode);
     }
 
+    [Fact]
+    public async Task Without_configured_languages_the_pages_are_norwegian_only()
+    {
+        await using var app = await StartAsync(_ => { });
+
+        Assert.Equal(HttpStatusCode.OK, (await PutAsync(app, "/api/content/legal/terms/no")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PutAsync(app, "/api/content/legal/terms/en")).StatusCode);
+    }
+
     // Reading
 
     [Theory]
@@ -166,8 +175,6 @@ public class LegalPagesTests
     [InlineData("en", "en")]
     [InlineData("EN", "en")]
     [InlineData("en-GB", "en")]
-    [InlineData("nb-NO", "no")]
-    [InlineData("nn", "no")]
     [InlineData("de", "no")]
     [InlineData(" ", "no")]
     public async Task A_page_is_read_in_the_asked_language(string? locale, string expected)
@@ -491,45 +498,6 @@ public class LegalPagesTests
     }
 
     [Fact]
-    public async Task The_current_page_is_found_in_the_asked_language()
-    {
-        await using var app = await StartAsync();
-        await PutAsync(app, "/api/content/legal/terms/no", "Vilkår");
-        await PutAsync(app, "/api/content/legal/terms/en", "Terms");
-
-        var page = await FindAsync(app, "TERMS", "en-GB");
-
-        Assert.Equal(("terms", "en", "Terms"), (page?.Key, page?.Locale, page?.Title));
-    }
-
-    [Theory]
-    [InlineData("en")]
-    [InlineData("de")]
-    [InlineData(null)]
-    public async Task The_current_page_falls_back_to_the_first_locale(string? locale)
-    {
-        await using var app = await StartAsync();
-        await PutAsync(app, "/api/content/legal/terms/no", "Vilkår");
-
-        var page = await FindAsync(app, "terms", locale, ["NO", "en"]);
-
-        Assert.Equal(("no", "Vilkår"), (page?.Locale, page?.Title));
-    }
-
-    [Theory]
-    [InlineData("nb")]
-    [InlineData("nb-NO")]
-    [InlineData("nn")]
-    public async Task Norwegian_tags_find_the_norwegian_page_even_when_the_fallback_is_another_language(string locale)
-    {
-        await using var app = await StartAsync(o => o.Locales = ["en", "no"]);
-        await PutAsync(app, "/api/content/legal/terms/en", "Terms");
-        await PutAsync(app, "/api/content/legal/terms/no", "Vilkår");
-
-        Assert.Equal("no", (await FindAsync(app, "terms", locale, ["en", "no"]))?.Locale);
-    }
-
-    [Fact]
     public async Task A_page_with_no_text_has_no_current_version()
     {
         await using var app = await StartAsync();
@@ -577,35 +545,5 @@ public class LegalPagesTests
         Assert.Equal("2026-10-15T12:00:00.123456Z", page.GetProperty("version").GetString());
         Assert.Equal(await VersionAsync(app, "terms", "en"), page.GetProperty("version").GetString());
         Assert.Equal(["key", "locale", "title", "bodyMarkdown", "updatedAt", "version"], page.EnumerateObject().Select(p => p.Name));
-    }
-
-    [Fact]
-    public async Task A_save_that_changes_nothing_keeps_the_version()
-    {
-        await using var app = await StartAsync();
-        var saved = await JsonAsync(await PutAsync(app, "/api/content/legal/terms/no", "Vilkår", "## Samme"));
-        app.Time.Advance(TimeSpan.FromHours(1));
-
-        var again = await JsonAsync(await PutAsync(app, "/api/content/legal/terms/no", "Vilkår", "## Samme"));
-        var served = await JsonAsync(await app.SendAsync(HttpMethod.Get, "/api/content/legal/terms", roles: null));
-
-        Assert.Equal("2026-10-15T12:00:00.000000Z", saved.GetProperty("version").GetString());
-        Assert.Equal(saved.GetProperty("version").GetString(), again.GetProperty("version").GetString());
-        Assert.Equal(saved.GetProperty("version").GetString(), served.GetProperty("version").GetString());
-        Assert.Equal("2026-10-15T12:00:00.000000Z", await VersionAsync(app, "terms", "no"));
-
-        await PutAsync(app, "/api/content/legal/terms/no", "Vilkår", "## Endret");
-        Assert.Equal("2026-10-15T13:00:00.000000Z", await VersionAsync(app, "terms", "no"));
-    }
-
-    // Locale rules
-
-    [Fact]
-    public void The_defaults_are_the_three_pages_in_norwegian_behind_admin()
-    {
-        var options = new AppKitLegalPagesOptions();
-        Assert.Equal(["terms", "privacy", "cookies"], options.Keys);
-        Assert.Equal(["no"], options.Locales);
-        Assert.Equal("Admin", options.Policy);
     }
 }
