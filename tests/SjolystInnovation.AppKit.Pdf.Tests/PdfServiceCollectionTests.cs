@@ -106,3 +106,36 @@ public sealed class PdfServiceCollectionTests
         public Task<byte[]> RenderAsync(string html, CancellationToken cancellationToken = default) => Task.FromResult(Array.Empty<byte>());
     }
 }
+
+/// <summary>Runs the tests that set the Puppeteer environment variables alone, so no other test reads them meanwhile.</summary>
+[CollectionDefinition(nameof(PuppeteerEnvironment), DisableParallelization = true)]
+public sealed class PuppeteerEnvironment;
+
+[Collection(nameof(PuppeteerEnvironment))]
+public sealed class PdfEnvironmentTests
+{
+    [Fact]
+    public void AddAppKitPdf_LetsConfigureOverrideTheEnvironment()
+    {
+        var path = Environment.GetEnvironmentVariable(PdfRendererOptions.ExecutablePathVariable);
+        var noSandbox = Environment.GetEnvironmentVariable(PdfRendererOptions.NoSandboxVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(PdfRendererOptions.ExecutablePathVariable, "/env/chromium");
+            Environment.SetEnvironmentVariable(PdfRendererOptions.NoSandboxVariable, "1");
+            using var provider = new ServiceCollection()
+                .AddAppKitPdf(o => (o.ExecutablePath, o.NoSandbox) = ("/app/chromium", false))
+                .BuildServiceProvider();
+
+            var options = provider.GetRequiredService<IOptions<PdfRendererOptions>>().Value;
+
+            Assert.Equal("/app/chromium", options.ExecutablePath);
+            Assert.False(options.NoSandbox);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(PdfRendererOptions.ExecutablePathVariable, path);
+            Environment.SetEnvironmentVariable(PdfRendererOptions.NoSandboxVariable, noSandbox);
+        }
+    }
+}
