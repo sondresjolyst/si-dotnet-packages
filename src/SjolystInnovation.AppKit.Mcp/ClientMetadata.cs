@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -281,7 +282,7 @@ internal sealed partial class CimdClientResolver(
 /// The resolver's own bounded cache. Client ids are caller-chosen, so it is kept apart from the host's
 /// shared <see cref="IMemoryCache"/> and capped by entry count. Every entry has a size of 1.
 /// </summary>
-internal sealed class CimdCache(int sizeLimit = CimdCache.DefaultSizeLimit) : IDisposable
+internal sealed class CimdCache(TimeProvider time, int sizeLimit = CimdCache.DefaultSizeLimit) : IDisposable
 {
     public const int DefaultSizeLimit = 1000;
 
@@ -289,9 +290,16 @@ internal sealed class CimdCache(int sizeLimit = CimdCache.DefaultSizeLimit) : ID
     {
         SizeLimit = sizeLimit,
         CompactionPercentage = 0.25,
+        Clock = new TimeProviderClock(time),
     });
 
     public void Dispose() => Cache.Dispose();
+
+    // MemoryCacheOptions takes only an ISystemClock, not a TimeProvider.
+    private sealed class TimeProviderClock(TimeProvider time) : ISystemClock
+    {
+        public DateTimeOffset UtcNow => time.GetUtcNow();
+    }
 }
 
 internal static class ClientMetadataServiceCollectionExtensions
@@ -301,7 +309,8 @@ internal static class ClientMetadataServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddSingleton(_ => new CimdCache());
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(sp => new CimdCache(sp.GetRequiredService<TimeProvider>()));
         services.AddOptions<AppKitMcpOptions>();
         services.AddHttpClient(CimdClientResolver.HttpClientName, c => c.Timeout = CimdClientResolver.DefaultTimeout)
             .ConfigurePrimaryHttpMessageHandler(CimdClientResolver.CreateHandler);
