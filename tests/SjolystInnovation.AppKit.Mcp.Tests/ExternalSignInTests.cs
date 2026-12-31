@@ -168,7 +168,7 @@ public sealed partial class ExternalSignInTests
     }
 
     [Theory]
-    [MemberData(nameof(LoginConsentTests.BadReturnUrls), MemberType = typeof(LoginConsentTests))]
+    [MemberData(nameof(LoginConsentTests.BadReturnUrlSamples), MemberType = typeof(LoginConsentTests))]
     public async Task Start_refuses_a_return_url_that_is_not_the_local_authorize_endpoint(string returnUrl)
     {
         await using var setup = await StartAsync();

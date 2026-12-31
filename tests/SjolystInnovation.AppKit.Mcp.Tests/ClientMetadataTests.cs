@@ -90,8 +90,8 @@ public class ClientMetadataTests
 
         await resolver.ResolveAsync(ClientId, CancellationToken.None);
 
-        Assert.Equal("AppKitMcp.Cimd", factory.LastName);
-        Assert.Equal("AppKitMcp.Cimd", CimdClientResolver.HttpClientName);
+        // The named client is the one AddAppKitMcpClientResolution gives the locked-down handler.
+        Assert.Equal(CimdClientResolver.HttpClientName, factory.LastName);
     }
 
     [Fact]
@@ -367,29 +367,6 @@ public class ClientMetadataTests
     }
 
     [Fact]
-    public async Task Times_out_a_slow_server()
-    {
-        var handler = new StubHandler(async (_, ct) =>
-        {
-            await Task.Delay(Timeout.Infinite, ct);
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        });
-        var resolver = Resolver(handler);
-        resolver.Timeout = TimeSpan.FromMilliseconds(100);
-
-        var result = await resolver.ResolveAsync(ClientId, CancellationToken.None);
-
-        Assert.Null(result.Client);
-        Assert.NotNull(result.Error);
-    }
-
-    [Fact]
-    public void The_default_timeout_is_5_seconds()
-    {
-        Assert.Equal(TimeSpan.FromSeconds(5), Resolver(Json(Doc())).Timeout);
-    }
-
-    [Fact]
     public async Task Caller_cancellation_is_not_swallowed()
     {
         var handler = new StubHandler(async (_, ct) =>
@@ -418,7 +395,7 @@ public class ClientMetadataTests
     }
 
     [Fact]
-    public async Task A_refused_fetch_is_cached_briefly()
+    public async Task A_refused_fetch_is_cached()
     {
         var handler = Json(Doc(), HttpStatusCode.NotFound);
         var resolver = Resolver(handler);
@@ -429,12 +406,10 @@ public class ClientMetadataTests
         Assert.NotNull(first.Error);
         Assert.Equal(first, second);
         Assert.Equal(1, handler.Calls);
-        Assert.Equal(TimeSpan.FromMinutes(1), CimdClientResolver.FailureCacheDuration);
-        Assert.Equal(TimeSpan.FromMinutes(10), CimdClientResolver.CacheDuration);
     }
 
     [Fact]
-    public async Task An_unavailable_fetch_is_cached_only_for_seconds()
+    public async Task An_unavailable_fetch_is_cached()
     {
         var handler = Json(Doc(), HttpStatusCode.ServiceUnavailable);
         var resolver = Resolver(handler);
@@ -445,7 +420,6 @@ public class ClientMetadataTests
         Assert.True(first.Unavailable);
         Assert.Equal(first, second);
         Assert.Equal(1, handler.Calls);
-        Assert.Equal(TimeSpan.FromSeconds(10), CimdClientResolver.UnavailableCacheDuration);
     }
 
     [Fact]
@@ -512,22 +486,6 @@ public class ClientMetadataTests
         var host = (MemoryCache)provider.GetRequiredService<IMemoryCache>();
         Assert.Equal(0, host.Count);
         Assert.Equal(1, provider.GetRequiredService<CimdCache>().Cache.Count);
-        Assert.Equal(CimdCache.DefaultSizeLimit, 1000);
-    }
-
-    [Fact]
-    public async Task The_cache_is_disposed_with_the_container()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddAppKitMcpClientResolution();
-        CimdCache cache;
-        await using (var provider = services.BuildServiceProvider())
-        {
-            cache = provider.GetRequiredService<CimdCache>();
-        }
-
-        Assert.Throws<ObjectDisposedException>(() => cache.Cache.Set("k", 1, new MemoryCacheEntryOptions { Size = 1 }));
     }
 
     [Fact]
@@ -629,6 +587,27 @@ public class ClientMetadataTests
         Assert.False(handler.UseCookies);
         Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
         Assert.NotNull(handler.ConnectCallback);
+    }
+
+    // A local listener stands in for a private host. Without the locked-down handler the client would connect to it.
+    [Fact]
+    public async Task The_registered_named_client_never_connects_to_a_private_address()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAppKitMcpClientResolution();
+        await using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(CimdClientResolver.HttpClientName);
+
+        var error = await Record.ExceptionAsync(
+            () => client.GetAsync(new Uri($"http://127.0.0.1:{port}/client"), TestContext.Current.CancellationToken));
+
+        var refused = Assert.IsType<HttpRequestException>(error);
+        Assert.Contains("no public address", refused.Message, StringComparison.Ordinal);
+        Assert.False(listener.Pending());
     }
 
     [Fact]

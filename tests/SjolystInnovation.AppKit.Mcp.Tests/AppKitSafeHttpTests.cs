@@ -49,6 +49,7 @@ public class AppKitSafeHttpTests
     [InlineData("fc00::1")]
     [InlineData("fd12:3456:789a::1")]
     [InlineData("fe80::1")]
+    [InlineData("fe80::1%3")]
     [InlineData("febf::1")]
     [InlineData("fec0::1")]
     [InlineData("ff02::1")]
@@ -78,34 +79,19 @@ public class AppKitSafeHttpTests
         Assert.True(AppKitSafeHttp.IsPublicAddress(IPAddress.Parse(address)));
     }
 
-    [Fact]
-    public void Refuses_a_scoped_link_local_address()
-    {
-        Assert.False(AppKitSafeHttp.IsPublicAddress(IPAddress.Parse("fe80::1%3")));
-    }
-
-    [Fact]
-    public async Task The_connect_callback_refuses_a_name_that_resolves_to_a_private_address()
+    [Theory]
+    [InlineData("10.0.0.5", "::1")]
+    [InlineData]
+    public async Task The_connect_callback_refuses_a_name_without_a_public_address(params string[] resolved)
     {
         var callback = AppKitSafeHttp.CreateConnectCallback(
-            (_, _) => Task.FromResult(new[] { IPAddress.Parse("10.0.0.5"), IPAddress.Parse("::1") }));
+            (_, _) => Task.FromResult(resolved.Select(IPAddress.Parse).ToArray()));
         using var handler = new SocketsHttpHandler { ConnectCallback = callback, UseProxy = false };
         using var client = new HttpClient(handler);
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(
             () => client.GetAsync(new Uri("http://rebind.example/"), TestContext.Current.CancellationToken));
         Assert.Contains("public", ex.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task The_connect_callback_refuses_a_name_that_resolves_to_nothing()
-    {
-        var callback = AppKitSafeHttp.CreateConnectCallback((_, _) => Task.FromResult(Array.Empty<IPAddress>()));
-        using var handler = new SocketsHttpHandler { ConnectCallback = callback, UseProxy = false };
-        using var client = new HttpClient(handler);
-
-        await Assert.ThrowsAsync<HttpRequestException>(
-            () => client.GetAsync(new Uri("http://empty.example/"), TestContext.Current.CancellationToken));
     }
 
     [Fact]

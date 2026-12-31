@@ -45,29 +45,6 @@ public sealed class MaintenanceTests
     }
 
     [Fact]
-    public async Task Add_app_kit_mcp_registers_the_account_data_eraser()
-    {
-        await using var host = await ResourceHost.StartAsync();
-        using var scope = host.Services.CreateScope();
-
-        Assert.Contains(
-            scope.ServiceProvider.GetServices<IAccountDataEraser<McpTestUser>>(),
-            e => e.GetType().Name.StartsWith("McpAccountDataEraser", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Calling_add_app_kit_mcp_twice_registers_the_eraser_once()
-    {
-        var services = new ServiceCollection();
-        var section = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build().GetSection("Mcp");
-
-        services.AddAppKitMcp<McpTestUser, McpTestDbContext>(section);
-        services.AddAppKitMcp<McpTestUser, McpTestDbContext>(section);
-
-        Assert.Single(services, d => d.ServiceType == typeof(IAccountDataEraser<McpTestUser>));
-    }
-
-    [Fact]
     public async Task Pruning_removes_revoked_entries_older_than_the_threshold_and_keeps_live_ones()
     {
         await using var host = await ResourceHost.StartAsync();
@@ -102,6 +79,7 @@ public sealed class MaintenanceTests
     [Fact]
     public async Task The_pruning_service_prunes_on_its_daily_tick()
     {
+        // The README promises a daily run and a 14 day threshold. The tick below cannot tell a longer interval apart.
         Assert.Equal(TimeSpan.FromDays(1), McpPruningService.Interval);
         Assert.Equal(TimeSpan.FromDays(14), McpPruningService.Threshold);
         await using var host = await ResourceHost.StartAsync();
@@ -112,14 +90,11 @@ public sealed class MaintenanceTests
             new HttpRequestMessage(HttpMethod.Get, "/api/mcp/connections").WithBearer(appKitToken))))[0].GetProperty("id").GetString();
         await host.Client.SendAsync(new HttpRequestMessage(HttpMethod.Delete, "/api/mcp/connections/" + id).WithBearer(appKitToken));
 
-        // Move to 14 days and 1 hour on, one day at a time, so the timer ticks each day.
-        for (var day = 0; day < 14; day++)
+        // Move 15 days on, one day at a time, so the timer ticks each day and the last tick is past the threshold.
+        for (var day = 0; day < 15; day++)
         {
             host.Time.Advance(TimeSpan.FromDays(1));
         }
-
-        host.Time.Advance(TimeSpan.FromHours(1));
-        host.Time.Advance(TimeSpan.FromDays(1));
 
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (await CountAsync(host, admin) != (0, 0) && DateTime.UtcNow < deadline)

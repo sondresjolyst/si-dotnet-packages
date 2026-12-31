@@ -197,15 +197,6 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         Assert.Equal("ghr_first", Unprotect(refresh!));
         Assert.Equal("2026-12-20T20:00:00.0000000Z", await TokenAsync("access_token_expires_at"));
         Assert.Equal("2027-06-22T12:00:00.0000000Z", await TokenAsync("refresh_token_expires_at"));
-    }
-
-    [Fact]
-    public async Task Sign_in_stores_the_sign_in_time()
-    {
-        await StartAsync(42);
-
-        Assert.Equal(HttpStatusCode.OK, (await SignInAsync()).StatusCode);
-
         Assert.Equal("2026-12-20T12:00:00.0000000Z", await TokenAsync("signed_in_at"));
     }
 
@@ -351,22 +342,12 @@ public sealed class GitHubSignInTests : IAsyncDisposable
         Assert.Equal(0, await UserCountAsync());
     }
 
-    [Fact]
-    public async Task User_not_on_the_allowlist_is_refused()
+    [Theory]
+    [InlineData(new long[] { 7 })]
+    [InlineData(new long[0])]
+    public async Task User_not_on_the_allowlist_is_refused(long[] allowed)
     {
-        await StartAsync(7);
-
-        var response = await SignInAsync();
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Equal("notAllowed", await ErrorCodeAsync(response));
-        Assert.Equal(0, await UserCountAsync());
-    }
-
-    [Fact]
-    public async Task Empty_allowlist_refuses_everyone()
-    {
-        await StartAsync();
+        await StartAsync(allowed);
 
         var response = await SignInAsync();
 

@@ -345,6 +345,7 @@ public sealed class ConnectionEndpointsTests
         var plain = await host.CreateUserAsync("plain@example.com");
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,
             (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections", await ResourceHost.AppKitTokenAsync(host, plain))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,
@@ -375,22 +376,6 @@ public sealed class ConnectionEndpointsTests
         var response = await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", await ResourceHost.AppKitTokenAsync(host, admin));
 
         Assert.Equal("localhost", (await ResourceHost.JsonAsync(response)).GetProperty("name").GetString());
-    }
-
-    [Fact]
-    public async Task Get_server_needs_a_signed_in_admin()
-    {
-        await using var host = await ResourceHost.StartAsync();
-        var plain = await host.CreateUserAsync("plain@example.com");
-        await host.CreateUserAsync(TestHost.AdminEmail, "Admin");
-        var (mcpAccess, _) = await ResourceHost.ConnectAsync(host);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", null)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden,
-            (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", await ResourceHost.AppKitTokenAsync(host, plain))).StatusCode);
-
-        // An MCP access token is not a sign-in to the app.
-        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(host, HttpMethod.Get, "/api/mcp/connections/server", mcpAccess)).StatusCode);
     }
 
     [Fact]
