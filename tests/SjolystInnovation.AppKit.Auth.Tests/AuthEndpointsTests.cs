@@ -228,6 +228,24 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         Assert.Equal(AuthErrorCodes.LockedOut, await ErrorJson.CodeAsync(response));
     }
 
+    [Fact]
+    public async Task A_lockout_from_failed_logins_lasts_30_minutes()
+    {
+        await StartAsync();
+        await UserAsync();
+        for (var i = 0; i < 5; i++)
+            await PostAsync("login", new { email = "u1@example.invalid", password = "Wrong1234" });
+
+        _time.Advance(TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        var early = await PostAsync("login", new { email = "u1@example.invalid", password = Password });
+        _time.Advance(TimeSpan.FromSeconds(2));
+        var late = await PostAsync("login", new { email = "u1@example.invalid", password = Password });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, early.StatusCode);
+        Assert.Equal(AuthErrorCodes.LockedOut, await ErrorJson.CodeAsync(early));
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+    }
+
     [Theory]
     [InlineData(null, null, "Email=required", "Password=required")]
     [InlineData("", " ", "Email=required", "Password=required")]

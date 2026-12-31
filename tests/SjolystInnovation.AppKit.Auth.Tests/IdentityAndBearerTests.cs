@@ -314,6 +314,22 @@ public sealed class IdentityAndBearerTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(client, "/admin", token)).StatusCode);
     }
 
+    // Ten seconds either side of the 30 second skew, because the bearer check reads the real clock.
+    [Theory]
+    [InlineData(20, HttpStatusCode.OK)]
+    [InlineData(40, HttpStatusCode.Unauthorized)]
+    public async Task An_access_token_works_until_30_seconds_after_it_expires(int secondsPastExpiry, HttpStatusCode expected)
+    {
+        var client = await StartAsync();
+        await TokenForNewUserAsync("u1");
+        var lifetime = TimeSpan.FromHours(1);
+        var issued = DateTimeOffset.UtcNow - lifetime - TimeSpan.FromSeconds(secondsPastExpiry);
+        var token = new JwtTokenService(Options.Create(new AppKitAuthOptions { Key = Key, Issuer = "appkit", AccessTokenLifetime = lifetime }), new FakeTimeProvider(issued))
+            .Build(new IdentityUser { Id = "u1", UserName = "u1" }, []);
+
+        Assert.Equal(expected, (await GetAsync(client, "/me", token)).StatusCode);
+    }
+
     [Fact]
     public async Task A_token_from_another_issuer_is_refused()
     {
