@@ -1,14 +1,24 @@
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Hosting.Tests;
 
 public sealed class ProbeDbContext(DbContextOptions<ProbeDbContext> options) : DbContext(options);
+
+internal sealed class NoTokenHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(AuthenticateResult.NoResult());
+}
 
 public sealed class HealthChecksTests : IDisposable
 {
@@ -29,7 +39,17 @@ public sealed class HealthChecksTests : IDisposable
                 o.UseSqlite("Data Source=Z:/no/such/folder/probe.db;Mode=ReadOnly");
         });
         s.AddAppKitHealthChecks<ProbeDbContext>();
-    }, endpoints: e => e.MapAppKitHealthChecks());
+        s.AddAuthentication("NoToken").AddScheme<AuthenticationSchemeOptions, NoTokenHandler>("NoToken", null);
+        s.AddAuthorization(o => o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+    }, endpoints: e =>
+    {
+        e.MapAppKitHealthChecks();
+        e.MapGet("/api/private", () => "private");
+    }, afterRouting: app =>
+    {
+        app.UseAuthentication();
+        app.UseAuthorization();
+    });
 
     [Fact]
     public async Task Both_probes_pass_while_the_database_is_up()
@@ -50,15 +70,12 @@ public sealed class HealthChecksTests : IDisposable
     }
 
     [Fact]
-    public async Task Both_probes_allow_anonymous_callers()
+    public async Task Both_probes_answer_callers_without_a_token_behind_a_fallback_policy()
     {
         await using var app = await StartAsync(databaseUp: true);
 
-        var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
-            .Where(e => e.RoutePattern.RawText is "/health" or "/health/ready")
-            .ToList();
-
-        Assert.Equal(2, endpoints.Count);
-        Assert.All(endpoints, e => Assert.NotNull(e.Metadata.GetMetadata<IAllowAnonymous>()));
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await app.SendAsync("/api/private")).Response.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (await app.SendAsync("/health")).Response.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (await app.SendAsync("/health/ready")).Response.StatusCode);
     }
 }

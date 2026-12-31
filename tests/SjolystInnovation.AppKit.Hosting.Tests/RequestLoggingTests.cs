@@ -264,10 +264,10 @@ public sealed class RequestLoggingTests
         var logs = new FakeLogCollector();
         await using var app = await StartAsync(logs, o => o.LogQueryString = true);
 
-        await app.SendAsync("/hubs/sensors", query: "?access_token=t1&page=2&Email=ola%40example.no&q=kari@example.no&code=123456&newPassword=p1&client_secret=s1&apiKey=k1&sig=x1&flag");
+        await app.SendAsync("/hubs/sensors", query: "?access_token=t1&page=2&Email=ola%40example.no&q=kari@example.no&code=123456&newPassword=p1&client_secret=s1&apiKey=k1&sig=x1&signature=x2&flag");
 
         Assert.Equal(
-            "Incoming Request { Method = GET, Path = /hubs/sensors, Query = ?access_token=[Redacted]&page=2&Email=[Redacted]&q=[Redacted]&code=[Redacted]&newPassword=[Redacted]&client_secret=[Redacted]&apiKey=[Redacted]&sig=[Redacted]&flag }",
+            "Incoming Request { Method = GET, Path = /hubs/sensors, Query = ?access_token=[Redacted]&page=2&Email=[Redacted]&q=[Redacted]&code=[Redacted]&newPassword=[Redacted]&client_secret=[Redacted]&apiKey=[Redacted]&sig=[Redacted]&signature=[Redacted]&flag }",
             Records(logs).Single(r => r.Level == LogLevel.Information).Message);
     }
 

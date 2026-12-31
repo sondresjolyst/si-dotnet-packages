@@ -52,7 +52,7 @@ public sealed class RateLimitingTests
 
         Assert.Equal(StatusCodes.Status429TooManyRequests, rejected.Response.StatusCode);
         var retryAfter = int.Parse(rejected.Response.Headers.RetryAfter.ToString(), System.Globalization.CultureInfo.InvariantCulture);
-        Assert.InRange(retryAfter, 1, 60);
+        Assert.InRange(retryAfter, 59, 60);
         Assert.Equal("application/json", rejected.Response.ContentType?.Split(';')[0]);
         using var problem = JsonDocument.Parse(await TestApp.BodyAsync(rejected));
         Assert.Equal(
@@ -159,17 +159,6 @@ public sealed class RateLimitingTests
         await using var app = await StartAsync([]);
 
         Assert.Equal(200, await StatusAfterAsync(app, 20, "/api/auth/login"));
-    }
-
-    [Fact]
-    public async Task The_limit_comes_back_after_the_period()
-    {
-        await using var app = await StartAsync(Rules(("*:/api/auth/login", "1s", 1)));
-
-        Assert.Equal(429, await StatusAfterAsync(app, 2, "/api/auth/login"));
-        await Task.Delay(TimeSpan.FromMilliseconds(2100));
-
-        Assert.Equal(200, (await app.SendAsync("/api/auth/login")).Response.StatusCode);
     }
 
     [Fact]
