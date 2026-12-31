@@ -36,7 +36,7 @@ build and tests on every pull request.
   `Microsoft.Extensions.*`, Entity Framework Core, `System.IdentityModel.Tokens.Jwt`, and SkiaSharp.
   For example, Auth depends on Email. One exception is Pdf, which drives Chromium through
   PuppeteerSharp. The other is Mcp, which depends on OpenIddict and the MCP SDK. Dependencies stay
-  at their current version. Dependabot raises them, and a release follows.
+  at their current version. Renovate raises them, and a release follows.
 - A package holds no app's types. An app maps its own models to the package's requests.
 - A new area is a new package named `SjolystInnovation.AppKit.<Area>`, in `src/` with its tests in
   `tests/`, and a namespace of the same name.
@@ -49,8 +49,9 @@ and fails on a removed or changed public member. Renovate moves the baseline to 
 NuGet. A new package gets the property after its first release.
 
 For an intended breaking change, run `dotnet pack src/<package> -p:ApiCompatGenerateSuppressionFile=true`
-and commit the `CompatibilitySuppressions.xml` it writes, together with a `!` commit. Delete that file
-in the Renovate pull request that moves the baseline to the breaking release.
+and commit the `CompatibilitySuppressions.xml` it writes, together with a `!` commit. A `!` commit in a
+0.x package, such as Mcp or GitHub, releases 1.0.0. CI fails on the Renovate pull request that moves
+the baseline to the breaking release until you delete that file in it.
 
 ## Commits
 

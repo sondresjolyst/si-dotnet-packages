@@ -25,7 +25,7 @@ dotnet run --project tests/SjolystInnovation.AppKit.Vipps.Tests
 ## Never
 
 - Never put an app's models or settings into a package. Take plain request records.
-- Never pin a Microsoft package below its current version. Dependabot keeps them
+- Never pin a Microsoft package below its current version. Renovate keeps them
   current.
 - Never edit `<Version>` by hand. release-please owns it.
 - Never commit, push or open a pull request unless asked.
