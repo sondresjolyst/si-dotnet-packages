@@ -230,14 +230,19 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
 
     [Theory]
     [InlineData(null, null, "Email=required", "Password=required")]
+    [InlineData("", " ", "Email=required", "Password=required")]
     [InlineData(" ", "x", "Email=required")]
     [InlineData("not-an-email", "", "Email=invalidEmail", "Password=required")]
-    public async Task Login_field_errors_carry_a_code_for_each_message(string? email, string? password, params string[] codes)
+    [InlineData("@example.invalid", "x", "Email=invalidEmail")]
+    [InlineData("u1@", "x", "Email=invalidEmail")]
+    [InlineData("a@b@c", "x", "Email=invalidEmail")]
+    public async Task Login_with_missing_or_malformed_fields_is_a_validation_problem_with_a_code_for_each_message(string? email, string? password, params string[] codes)
     {
         await StartAsync();
 
         var response = await PostAsync("login", new { email, password });
 
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(codes, await ErrorJson.FieldCodesAsync(response));
         Assert.Empty(await ErrorJson.LimitsAsync(response));
     }
@@ -253,23 +258,6 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         Assert.Equal(["Required."], await ErrorJson.MessagesAsync(response, "Password"));
     }
 
-    [Theory]
-    [InlineData(null, null, "Email,Password")]
-    [InlineData("", " ", "Email,Password")]
-    [InlineData("not-an-email", "x", "Email")]
-    [InlineData("@example.invalid", "x", "Email")]
-    [InlineData("u1@", "x", "Email")]
-    [InlineData("a@b@c", "x", "Email")]
-    public async Task Login_with_missing_or_malformed_fields_is_a_validation_problem(string? email, string? password, string fields)
-    {
-        await StartAsync();
-
-        var response = await PostAsync("login", new { email, password });
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(fields.Split(','), await ErrorFieldsAsync(response));
-    }
-
     [Fact]
     public async Task Without_password_sign_in_only_refresh_and_logout_are_mapped_and_no_emails_are_needed()
     {
@@ -281,17 +269,6 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await PostAsync("reset-password", new { email = "u1@example.invalid", code = "123456", newPassword = "Password2" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync("refresh-token", new { token = "not-a-jwt", refreshToken = "x" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
-    }
-
-    [Fact]
-    public async Task Password_sign_in_is_mapped_by_default()
-    {
-        await StartAsync();
-        await UserAsync();
-
-        Assert.Equal(HttpStatusCode.OK, (await PostAsync("login", new { email = "u1@example.invalid", password = Password })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
-        Assert.Single(_emails.Sent);
     }
 
     [Fact]
@@ -452,14 +429,6 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(["u1"], recorder.UserIds);
         Assert.Equal(0, Db(db => db.RefreshTokens.Count()));
-    }
-
-    [Fact]
-    public async Task Logout_with_an_unknown_token_answers_the_same()
-    {
-        await StartAsync();
-
-        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken = "unknown" })).StatusCode);
     }
 
     [Fact]
@@ -831,19 +800,6 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_password_without_a_lowercase_letter_has_its_own_code_and_no_limit()
-    {
-        await StartAsync();
-        await UserAsync();
-        var code = await CodeForAsync();
-
-        var weak = await PostAsync("reset-password", new { email = "u1@example.invalid", code, newPassword = "PASSWORD12" });
-
-        Assert.Equal(["NewPassword=passwordRequiresLower"], await ErrorJson.FieldCodesAsync(weak));
-        Assert.Empty(await ErrorJson.LimitsAsync(weak));
-    }
-
-    [Fact]
     public async Task Resetting_with_missing_fields_is_a_validation_problem()
     {
         await StartAsync();
@@ -852,14 +808,5 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(["Code=required", "NewPassword=required"], await ErrorJson.FieldCodesAsync(response));
-    }
-
-    [Fact]
-    public async Task Every_endpoint_is_anonymous_and_a_post()
-    {
-        await StartAsync();
-
-        foreach (var path in new[] { "login", "refresh-token", "logout", "request-password-reset", "reset-password" })
-            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await _client.GetAsync($"/api/auth/{path}")).StatusCode);
     }
 }

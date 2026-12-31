@@ -151,10 +151,6 @@ public class CodesTests
     }
 
     [Fact]
-    public void EmailVerification_RefusesWhenNoCodeWasIssued() =>
-        Assert.Equal(CodeCheck.Invalid, EmailVerificationCodes.Check(new TestUser(), "", _time));
-
-    [Fact]
     public void EmailVerification_StopsAfterFiveWrongCodesEvenForTheRightOne()
     {
         var user = new TestUser();

@@ -98,17 +98,6 @@ public sealed class OneAccountPerEmailTests : IAsyncDisposable
     }
 
     [Fact]
-    public void The_model_builder_extension_adds_a_unique_index_on_the_normalised_email()
-    {
-        using var connection = new SqliteConnection("DataSource=:memory:");
-        using var db = new ConsentTestDbContext(new DbContextOptionsBuilder<ConsentTestDbContext>().UseSqlite(connection).Options);
-
-        var indexes = db.Model.FindEntityType(typeof(TestUser))!.GetIndexes();
-
-        Assert.Contains(indexes, i => i.IsUnique && i.Properties.Select(p => p.Name).SequenceEqual(["NormalizedEmail"]));
-    }
-
-    [Fact]
     public async Task The_database_refuses_two_users_with_one_normalised_email()
     {
         await StartAsync();

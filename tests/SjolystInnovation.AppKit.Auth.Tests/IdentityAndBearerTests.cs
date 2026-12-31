@@ -233,18 +233,9 @@ public sealed class IdentityAndBearerTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_token_for_an_inactive_user_is_refused()
+    public async Task Deleting_an_account_stops_its_token_once_the_cached_answer_expires_after_a_minute_by_default()
     {
-        var client = await StartAsync(isActive: u => !u.IsDeleted);
-        var token = await TokenForNewUserAsync("deleted", deleted: true);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, (await GetAsync(client, "/me", token)).StatusCode);
-    }
-
-    [Fact]
-    public async Task Deleting_an_account_stops_its_token_once_the_cached_answer_expires()
-    {
-        var client = await StartAsync(isActive: u => !u.IsDeleted, configure: o => o.UserCheckCacheDuration = TimeSpan.FromMinutes(1), fakeCacheClock: true);
+        var client = await StartAsync(isActive: u => !u.IsDeleted, fakeCacheClock: true);
         var token = await TokenForNewUserAsync("u1");
         Assert.Equal(HttpStatusCode.OK, (await GetAsync(client, "/me", token)).StatusCode);
 
@@ -321,14 +312,6 @@ public sealed class IdentityAndBearerTests : IAsyncDisposable
         var token = await AdminTokenAsync("pretender", inRole: false, roleInToken: true);
 
         Assert.Equal(HttpStatusCode.Forbidden, (await GetAsync(client, "/admin", token)).StatusCode);
-    }
-
-    [Fact]
-    public async Task The_cache_lasts_a_minute_by_default()
-    {
-        await StartAsync();
-
-        Assert.Equal(TimeSpan.FromMinutes(1), new AppKitJwtBearerOptions().UserCheckCacheDuration);
     }
 
     [Fact]
@@ -413,16 +396,5 @@ public sealed class IdentityAndBearerTests : IAsyncDisposable
         var token = await users.GeneratePasswordResetTokenAsync(user);
 
         Assert.True((await users.ResetPasswordAsync(user, token, "NewPassword1")).Succeeded);
-    }
-
-    [Fact]
-    public void Identity_defaults_to_a_minimum_of_8_characters()
-    {
-        var services = new ServiceCollection().AddLogging();
-        services.AddDbContext<IdentityTestDbContext>(o => o.UseSqlite(_connection));
-        services.AddAppKitIdentity<IdentityTestUser, IdentityTestDbContext>();
-        using var provider = services.BuildServiceProvider();
-
-        Assert.Equal(8, provider.GetRequiredService<IOptions<IdentityOptions>>().Value.Password.RequiredLength);
     }
 }

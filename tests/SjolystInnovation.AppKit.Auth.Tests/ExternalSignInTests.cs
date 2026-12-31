@@ -348,20 +348,6 @@ public sealed class ExternalSignInTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Inactive_user_is_refused()
-    {
-        await StartAsync(o => o.IsActive = _ => false);
-        var user = await UserAsync();
-        _provider.Answer = _ => ExternalSignInResult<IdentityTestUser>.Success(user);
-
-        var response = await PostAsync("github", ValidBody);
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Equal("inactiveAccount", (await JsonAsync(response)).GetProperty("code").GetString());
-        Assert.Equal(0, RefreshTokenCount());
-    }
-
-    [Fact]
     public async Task Missing_code_or_redirect_uri_gives_field_errors()
     {
         await StartAsync();

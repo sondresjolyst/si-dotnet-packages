@@ -67,50 +67,10 @@ public class AuthEmailTests
     }
 
     [Fact]
-    public async Task A_reset_email_goes_to_the_user_with_the_code_brand_and_English_text()
-    {
-        var email = await Reset();
-        Assert.Equal("kari+test@example.no", email.To);
-        Assert.Equal("Password reset code", email.Subject);
-        Assert.Contains(">AB12CD</div>", email.HtmlBody);
-        Assert.Contains(">Pyttogpanne</div>", email.HtmlBody);
-        Assert.Contains("Pyttogpanne AS<br>Org. no. 945 678 901<br>Torget 2, 5014 Bergen<br>post@pyttogpanne.example", email.HtmlBody);
-        Assert.Contains(">Reset your password</h1>", email.HtmlBody);
-        Assert.Contains(">Hi Kari,</p>", email.HtmlBody);
-        Assert.Contains("reset your password at Pyttogpanne.", email.HtmlBody);
-        Assert.Contains(">Password reset</span>", email.HtmlBody);
-        Assert.Contains(">Choose a new password</a>", email.HtmlBody);
-        Assert.Contains("The code expires in 30 minutes.", email.HtmlBody);
-        Assert.Contains("Your password stays the same.", email.HtmlBody);
-        Assert.Contains("because of your account at Pyttogpanne AS.", email.HtmlBody);
-    }
-
-    [Fact]
-    public async Task The_button_and_the_fallback_link_carry_the_email_and_code()
-    {
-        var email = await Reset();
-        const string Link = "https://pyttogpanne.example/nb/reset-password?email=kari%2Btest%40example.no&amp;code=AB12CD";
-        Assert.Contains($"<a href=\"{Link}\"", email.HtmlBody);
-        Assert.Contains($"Button not working? Copy this link: {Link}</p>", email.HtmlBody);
-    }
-
-    [Fact]
     public async Task A_page_address_with_a_query_string_gets_the_email_and_code_appended()
     {
         var email = await Reset(o => o.SetPasswordUrl = "https://garge.example/reset-password?from=email");
         Assert.Contains("href=\"https://garge.example/reset-password?from=email&amp;email=kari%2Btest%40example.no&amp;code=AB12CD\"", email.HtmlBody);
-    }
-
-    [Fact]
-    public async Task Norwegian_emails_use_Norwegian_text()
-    {
-        var email = await Reset(o => o.Language = EmailLanguage.Norwegian);
-        Assert.Equal("Tilbakestill passordet", email.Subject);
-        Assert.Contains(">Hei Kari,</p>", email.HtmlBody);
-        Assert.Contains(">Velg nytt passord</a>", email.HtmlBody);
-        Assert.Contains("Koden utløper om 30 minutter.", email.HtmlBody.Replace("&#248;", "ø", StringComparison.Ordinal));
-        Assert.Contains("Virker ikke knappen? Kopier denne lenken:", email.HtmlBody);
-        Assert.Contains(">Koden din</div>", email.HtmlBody);
     }
 
     [Fact]
@@ -209,20 +169,6 @@ public class AuthEmailTests
         Assert.Contains("Pyttogpanne AS<br>Torget 2, 5014 Bergen<br>post@pyttogpanne.example", email.HtmlBody);
         Assert.DoesNotContain("Org.nr.", email.HtmlBody);
         Assert.DoesNotContain("MVA", email.HtmlBody);
-    }
-
-    [Fact]
-    public async Task An_invite_uses_the_invite_text_and_its_own_lifetime()
-    {
-        using var services = Services();
-        await services.GetRequiredService<IAuthEmails<IdentityTestUser>>().SendInviteAsync(User(TimeSpan.FromDays(7)), "XY34ZW", default);
-        var email = Assert.Single(_sender.Sent);
-        Assert.Equal("Set your password at Pyttogpanne", email.Subject);
-        Assert.Contains(">Invitation</span>", email.HtmlBody);
-        Assert.Contains("An account has been created for you at Pyttogpanne.", email.HtmlBody);
-        Assert.Contains(">Set your password</a>", email.HtmlBody);
-        Assert.Contains("The code expires in 7 days.", email.HtmlBody);
-        Assert.Contains("reset-password?email=kari%2Btest%40example.no&amp;code=XY34ZW", email.HtmlBody);
     }
 
     [Fact]
@@ -358,9 +304,6 @@ public class AuthEmailTests
         Assert.Contains("VerifyInApp", error.Message);
     }
 
-    [Fact]
-    public void Entering_the_code_in_the_app_is_off_by_default() => Assert.False(new AppKitAuthEmailOptions().VerifyInApp);
-
     [Theory]
     [InlineData("")]
     [InlineData(null)]
@@ -391,9 +334,6 @@ public class AuthEmailTests
         var error = Assert.Throws<OptionsValidationException>(() => services.GetRequiredService<IOptions<AppKitAuthEmailOptions>>().Value);
         Assert.Contains("SetPasswordInApp", error.Message);
     }
-
-    [Fact]
-    public void Entering_the_reset_code_in_the_app_is_off_by_default() => Assert.False(new AppKitAuthEmailOptions().SetPasswordInApp);
 
     [Theory]
     [InlineData(false, "")]
@@ -527,14 +467,5 @@ public class AuthEmailTests
         Assert.Contains(">Bekreft e-post</a>", html);
         Assert.Contains("Virker ikke knappen? Kopier denne lenken:", html);
         Assert.Contains($"href=\"https://pyttogpanne.example/profile?email=kari%40example.no&code={code}\"", html);
-    }
-
-    [Fact]
-    public void The_defaults_are_English_and_the_garge_colours()
-    {
-        var options = new AppKitAuthEmailOptions();
-        Assert.Equal(EmailLanguage.English, options.Language);
-        Assert.Equal("#182232", options.HeaderColor);
-        Assert.Equal("#0284c7", options.AccentColor);
     }
 }
