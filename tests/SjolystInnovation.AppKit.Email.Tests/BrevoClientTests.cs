@@ -106,6 +106,71 @@ public sealed class BrevoClientTests : IDisposable
     }
 
     [Fact]
+    public async Task Sends_the_message_tags_after_the_app_tag_without_duplicates()
+    {
+        await Client(tag: "garge").SendAsync(new EmailMessage("kari@example.invalid", "S", "B") { Tags = ["order-7", "garge", "order-7", "Order-7"] });
+
+        Assert.Equal(["garge", "order-7", "Order-7"], SentBody().GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+    }
+
+    [Fact]
+    public async Task Sends_the_message_tags_without_an_app_tag()
+    {
+        await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B") { Tags = ["order-7"] });
+
+        Assert.Equal("order-7", Assert.Single(SentBody().GetProperty("tags").EnumerateArray()).GetString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task A_blank_tag_throws_and_sends_nothing(string tag)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            Client(tag: "garge").SendAsync(new EmailMessage("kari@example.invalid", "S", "B") { Tags = ["order-7", tag] }));
+
+        Assert.Empty(_brevo.Sent);
+    }
+
+    [Fact]
+    public async Task Sends_the_message_headers_in_the_body()
+    {
+        await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B")
+        {
+            Headers = new Dictionary<string, string> { ["idempotencyKey"] = "3f1c9a52-7d4e-4b8a-9c1e-2a6f0d5b8e17" },
+        });
+
+        var (request, body) = Assert.Single(_brevo.Sent);
+        Assert.Contains(""","headers":{"idempotencyKey":"3f1c9a52-7d4e-4b8a-9c1e-2a6f0d5b8e17"}}""", body, StringComparison.Ordinal);
+        Assert.False(request.Headers.Contains("idempotencyKey"));
+    }
+
+    [Fact]
+    public async Task Sandbox_adds_the_drop_header_to_the_message_headers()
+    {
+        await Client(sandbox: true).SendAsync(new EmailMessage("kari@example.invalid", "S", "B")
+        {
+            Headers = new Dictionary<string, string> { ["X-Order-Id"] = "7" },
+        });
+
+        var headers = SentBody().GetProperty("headers");
+        Assert.Equal(("7", "drop"), (headers.GetProperty("X-Order-Id").GetString(), headers.GetProperty("X-Sib-Sandbox").GetString()));
+    }
+
+    [Theory]
+    [InlineData("X-Sib-Sandbox", false)]
+    [InlineData("x-sib-sandbox", true)]
+    [InlineData("X-SIB-SANDBOX ", true)]
+    public async Task A_sandbox_header_in_the_message_throws_and_sends_nothing(string name, bool sandbox)
+    {
+        var message = new EmailMessage("kari@example.invalid", "S", "B") { Headers = new Dictionary<string, string> { [name] = "none" } };
+
+        await Assert.ThrowsAsync<ArgumentException>(() => Client(sandbox: sandbox).SendAsync(message));
+
+        Assert.Empty(_brevo.Sent);
+    }
+
+    [Fact]
     public async Task Sends_the_reply_to_address_and_the_attachments()
     {
         await Client().SendAsync(new EmailMessage("kari@example.invalid", "Invoice", "<p>Thanks</p>")
@@ -159,7 +224,7 @@ public sealed class BrevoClientTests : IDisposable
 
         var result = await Client().SendAsync(new EmailMessage("not-an-email", "S", "B"));
 
-        Assert.Equal(new EmailResult(false, Error: "invalid_parameter: email is not valid in to"), result);
+        Assert.Equal(new EmailResult(false, Error: "invalid_parameter: email is not valid in to") { Status = 400 }, result);
         var log = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal(LogLevel.Error, log.Level);
         Assert.Contains("status 400", log.Message, StringComparison.Ordinal);
@@ -184,7 +249,7 @@ public sealed class BrevoClientTests : IDisposable
 
         var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
 
-        Assert.Equal(new EmailResult(false, Error: "HTTP 502"), result);
+        Assert.Equal(new EmailResult(false, Error: "HTTP 502") { Status = 502 }, result);
     }
 
     [Fact]
@@ -206,6 +271,7 @@ public sealed class BrevoClientTests : IDisposable
         var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
 
         Assert.False(result.Sent);
+        Assert.Null(result.Status);
     }
 
     [Fact]
@@ -302,6 +368,137 @@ public sealed class BrevoClientTests : IDisposable
         Assert.Empty(_brevo.Sent);
     }
 
+    private static string LogPage(int count, params string[] emails) =>
+        $$"""{"count":{{count}},"transactionalEmails":[{{string.Join(',', emails)}}]}""";
+
+    private static string Logged(string messageId, params string[] tags) =>
+        JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["email"] = "kari@example.invalid",
+            ["subject"] = "Your receipt",
+            ["templateId"] = null,
+            ["messageId"] = messageId,
+            ["uuid"] = "5c1b2e7a-0d3f-4c55-9f61-8a2b7c9e4d10",
+            ["date"] = "2026-12-30T14:05:09.000+01:00",
+            ["from"] = "post@example.invalid",
+            ["tags"] = tags.Length == 0 ? null : tags,
+        });
+
+    [Fact]
+    public async Task Finds_the_emails_to_an_address_with_a_tag()
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, LogPage(1, Logged("<id-1@smtp-relay.mailin.fr>", "garge", "order-7")));
+
+        var found = await Client().FindAsync("kari+shop@example.invalid", "order-7");
+
+        var email = Assert.Single(found);
+        Assert.Equal("<id-1@smtp-relay.mailin.fr>", email.MessageId);
+        Assert.Equal(("kari@example.invalid", "Your receipt"), (email.To, email.Subject));
+        Assert.Equal(new DateTimeOffset(2026, 12, 30, 14, 5, 9, TimeSpan.FromHours(1)), email.Date);
+        Assert.Equal(["garge", "order-7"], email.Tags);
+        var (request, _) = Assert.Single(_brevo.Sent);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("https://api.brevo.com/v3/smtp/emails?email=kari%2Bshop%40example.invalid&limit=500&offset=0", request.RequestUri!.AbsoluteUri);
+        Assert.Equal("xkeysib-test", Assert.Single(request.Headers.GetValues("api-key")));
+    }
+
+    [Fact]
+    public async Task Finds_only_the_emails_with_the_exact_tag()
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, LogPage(4,
+            Logged("<a@x>", "order-7"), Logged("<b@x>", "Order-7", "order-70"), Logged("<c@x>"), Logged("<d@x>", "garge", "order-7")));
+
+        var found = await Client().FindAsync("kari@example.invalid", "order-7");
+
+        Assert.Equal(["<a@x>", "<d@x>"], found.Select(e => e.MessageId));
+    }
+
+    [Fact]
+    public async Task Reads_every_page_of_the_log()
+    {
+        _brevo.Respond = request => request.RequestUri!.Query.EndsWith("offset=0", StringComparison.Ordinal)
+            ? Json(HttpStatusCode.OK, LogPage(3, Logged("<a@x>", "order-7"), Logged("<b@x>", "order-8")))
+            : Json(HttpStatusCode.OK, LogPage(3, Logged("<c@x>", "order-7")));
+
+        var found = await Client().FindAsync("kari@example.invalid", "order-7");
+
+        Assert.Equal(["<a@x>", "<c@x>"], found.Select(e => e.MessageId));
+        Assert.Equal(["?email=kari%40example.invalid&limit=500&offset=0", "?email=kari%40example.invalid&limit=500&offset=2"],
+            _brevo.Sent.Select(s => s.Request.RequestUri!.Query));
+    }
+
+    [Fact]
+    public async Task Stops_reading_on_an_empty_page()
+    {
+        _brevo.Respond = request => request.RequestUri!.Query.EndsWith("offset=0", StringComparison.Ordinal)
+            ? Json(HttpStatusCode.OK, LogPage(5, Logged("<a@x>", "order-7")))
+            : Json(HttpStatusCode.OK, LogPage(5));
+
+        var found = await Client().FindAsync("kari@example.invalid", "order-7");
+
+        Assert.Equal("<a@x>", Assert.Single(found).MessageId);
+        Assert.Equal(2, _brevo.Sent.Count);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"count":0,"transactionalEmails":[]}""")]
+    public async Task An_empty_log_finds_nothing(string json)
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, json);
+
+        Assert.Empty(await Client().FindAsync("kari@example.invalid", "order-7"));
+        Assert.Null(await Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
+    }
+
+    [Fact]
+    public async Task Finds_an_email_by_its_message_id()
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, LogPage(1, Logged("<id-1@smtp-relay.mailin.fr>", "order-7")));
+
+        var email = await Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>");
+
+        Assert.Equal(("<id-1@smtp-relay.mailin.fr>", "kari@example.invalid"), (email?.MessageId, email?.To));
+        Assert.Equal("https://api.brevo.com/v3/smtp/emails?messageId=%3Cid-1%40smtp-relay.mailin.fr%3E",
+            Assert.Single(_brevo.Sent).Request.RequestUri!.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task A_log_that_cannot_be_read_throws(HttpStatusCode status)
+    {
+        _brevo.Respond = _ => Json(status, """{"code":"not_found","message":"No email found"}""");
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindAsync("kari@example.invalid", "order-7"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
+    }
+
+    [Theory]
+    [InlineData("<html>Bad gateway</html>")]
+    [InlineData("null")]
+    [InlineData("")]
+    public async Task A_log_answer_that_is_not_json_throws(string body)
+    {
+        _brevo.Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+        await Assert.ThrowsAsync<JsonException>(() => Client().FindAsync("kari@example.invalid", "order-7"));
+        await Assert.ThrowsAsync<JsonException>(() => Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
+    }
+
+    [Theory]
+    [InlineData("", "order-7")]
+    [InlineData("kari@example.invalid", " ")]
+    public async Task A_blank_address_or_tag_throws_and_asks_nothing(string to, string tag)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Client().FindAsync(to, tag));
+        await Assert.ThrowsAsync<ArgumentException>(() => Client().FindByMessageIdAsync(" "));
+        Assert.Empty(_brevo.Sent);
+    }
+
     private static Dictionary<string, string?> Settings(string? apiKey = "k", string? email = "post@example.invalid", string? name = "Garge", string? baseUrl = null)
     {
         var settings = new Dictionary<string, string?>
@@ -316,7 +513,7 @@ public sealed class BrevoClientTests : IDisposable
     }
 
     [Fact]
-    public void Registration_binds_the_section_and_resolves_both_services()
+    public void Registration_binds_the_section_and_resolves_the_services()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(Settings(baseUrl: "http://localhost:5952/v3")).Build();
         var services = new ServiceCollection().AddLogging();
@@ -327,6 +524,7 @@ public sealed class BrevoClientTests : IDisposable
         Assert.Equal(("k", "post@example.invalid", "Garge", "http://localhost:5952/v3"), (options.ApiKey, options.SenderEmail, options.SenderName, options.BaseUrl));
         Assert.IsType<BrevoClient>(provider.GetRequiredService<IEmailSender>());
         Assert.IsType<BrevoClient>(provider.GetRequiredService<IEmailStats>());
+        Assert.IsType<BrevoClient>(provider.GetRequiredService<IEmailLog>());
     }
 
     [Fact]

@@ -14,8 +14,8 @@ The package targets .NET 11 (`net11.0`), so your app must target .NET 11 or late
 
 ## Get started
 
-`AddAppKitBrevo` registers `IEmailSender` and `IEmailStats` with settings from the configuration
-section you pass.
+`AddAppKitBrevo` registers `IEmailSender`, `IEmailStats` and `IEmailLog` with settings from the
+configuration section you pass.
 
 ```csharp
 using System.Net;
@@ -56,8 +56,8 @@ public sealed record ContactRequest(string Email, string Message);
 | `SenderEmail` | None | The From address. Brevo must know it as a sender. Required. |
 | `SenderName` | None | The From name. Required. |
 | `BaseUrl` | `https://api.brevo.com/v3/` | The API root. Point it at a fake Brevo in tests. |
-| `Tag` | None | Sent in `tags` on each email, and the statistics count only emails with it. Useful when several apps share one Brevo account. |
-| `Sandbox` | `false` | When true, each email carries the `X-Sib-Sandbox: drop` header. Brevo accepts it but neither delivers nor logs it. |
+| `Tag` | None | Sent in `tags` on each email, before the message's own tags, and the statistics count only emails with it. Useful when several apps share one Brevo account. |
+| `Sandbox` | `false` | When true, each email carries the `X-Sib-Sandbox: drop` header. Brevo accepts it but neither delivers nor logs it, so `IEmailLog` never finds it. |
 
 If the key, the sender address, or the sender name is missing, or the API root is not an absolute
 URL, the app fails to start. The error names the setting by its full path, such as
@@ -79,12 +79,58 @@ is left out.
 
 | Outcome | Result |
 | --- | --- |
-| Brevo accepts it | `Sent` is true and `MessageId` is Brevo's ID. |
-| Brevo refuses it | `Sent` is false and `Error` holds Brevo's code and message. The client logs it as an error. |
-| The connection fails or times out | `Sent` is false and `Error` holds the exception message. The client logs it as an error. |
+| Brevo accepts it | `Sent` is true and `MessageId` is Brevo's ID. `Status` is null. |
+| Brevo refuses it | `Sent` is false, `Status` is the HTTP status, and `Error` holds Brevo's code and message. The client logs it as an error. |
+| The connection fails or times out | `Sent` is false, `Status` is null, and `Error` holds the exception message. Brevo may still have accepted the email. The client logs it as an error. |
 | The caller cancels | `SendAsync` throws `OperationCanceledException`. |
 
 The log names the status and Brevo's reason, never the recipient.
+
+## Tags and headers
+
+```csharp
+await email.SendAsync(new EmailMessage("kari@example.no", "Your receipt", html)
+{
+    Tags = ["order-7"],
+    Headers = new Dictionary<string, string> { ["X-Order-Id"] = "7" },
+});
+```
+
+`Tags` are sent in `tags`, after the `Tag` setting. A tag sent twice is sent once, and tags differ by
+case. `Headers` are sent in `headers`, next to `X-Sib-Sandbox: drop` when `Sandbox` is on. Brevo takes
+custom headers only, with names in Title-Case-Format, and no standard email headers. If a tag is
+blank, or a header is named `X-Sib-Sandbox` in any case, `SendAsync` throws `ArgumentException`,
+because only the `Sandbox` setting turns sandbox mode on.
+
+Brevo's guide to idempotency for batch emails describes an `idempotencyKey` header. Its example sends
+it in `headers` to `smtp/email`. The guide says the API processes a request only once per unique key
+within 30 minutes, the key must be a UUID, and a request with a key used in the last 30 minutes gets
+a `duplicate_parameter` error.
+
+## Find a sent email
+
+`IEmailLog` reads Brevo's log of sent emails from `smtp/emails`.
+
+| Method | Answer |
+| --- | --- |
+| `FindAsync(recipient, tag)` | Every email to `recipient` with `tag` among its tags, from the last 30 days. Tags match by exact case. |
+| `FindByMessageIdAsync(messageId)` | The email with Brevo's ID, or null. |
+
+Each `SentEmail` has Brevo's `MessageId`, the recipient in `To`, the `Subject`, the `Date`, and the
+`Tags`. Brevo never logs an email sent with `Sandbox` on, so it is never found. If an argument is
+blank, the methods throw `ArgumentException`. If Brevo answers with an error or an answer that is not
+its log, they throw, and never answer none. A caller that read an error as none could send the email
+twice.
+
+To send an email exactly once, tag it with your app's own ID for it. If the send fails with no
+`Status`, the answer was lost and Brevo may have the email, so look it up before you send again:
+
+```csharp
+var tag = $"receipt-{order.Id}";
+var result = await email.SendAsync(new EmailMessage(order.Email, "Your receipt", html) { Tags = [tag] });
+if (!result.Sent && result.Status is null && (await emailLog.FindAsync(order.Email, tag)).Count == 0)
+    result = await email.SendAsync(new EmailMessage(order.Email, "Your receipt", html) { Tags = [tag] });
+```
 
 ## Branded layout
 

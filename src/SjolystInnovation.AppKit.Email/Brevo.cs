@@ -41,9 +41,10 @@ public sealed class BrevoOptions
 public static class BrevoServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="IEmailSender"/> and <see cref="IEmailStats"/> on Brevo's API with their own
-    /// <see cref="HttpClient"/>, and <see cref="BrevoOptions"/> bound from <paramref name="section"/>. The
-    /// app fails to start without an API key, a sender address, a sender name, and an absolute API root.
+    /// Registers <see cref="IEmailSender"/>, <see cref="IEmailStats"/> and <see cref="IEmailLog"/> on Brevo's
+    /// API with their own <see cref="HttpClient"/>, and <see cref="BrevoOptions"/> bound from
+    /// <paramref name="section"/>. The app fails to start without an API key, a sender address, a sender
+    /// name, and an absolute API root.
     /// </summary>
     public static IHttpClientBuilder AddAppKitBrevo(this IServiceCollection services, IConfigurationSection section)
     {
@@ -59,11 +60,12 @@ public static class BrevoServiceCollectionExtensions
             .ValidateOnStart();
         services.TryAddTransient<IEmailSender>(sp => sp.GetRequiredService<BrevoClient>());
         services.TryAddTransient<IEmailStats>(sp => sp.GetRequiredService<BrevoClient>());
+        services.TryAddTransient<IEmailLog>(sp => sp.GetRequiredService<BrevoClient>());
         return services.AddHttpClient<BrevoClient>();
     }
 }
 
-internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions> options, ILogger<BrevoClient> logger) : IEmailSender, IEmailStats
+internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions> options, ILogger<BrevoClient> logger) : IEmailSender, IEmailStats, IEmailLog
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -71,7 +73,10 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
     };
 
     // Brevo reads the sandbox switch from the email headers in the body, not from the HTTP request.
-    private static readonly Dictionary<string, string> SandboxHeaders = new() { ["X-Sib-Sandbox"] = "drop" };
+    private const string SandboxHeader = "X-Sib-Sandbox";
+
+    // Brevo documents 500 as the default page size of its email log.
+    private const int LogPageSize = 500;
 
     private readonly BrevoOptions _options = options.Value;
 
@@ -80,6 +85,17 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         ArgumentNullException.ThrowIfNull(message);
         if (string.IsNullOrWhiteSpace(message.To))
             throw new ArgumentException("The recipient address is empty.", nameof(message));
+        if (message.Tags.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("A tag is empty.", nameof(message));
+        if (message.Headers.Keys.Any(name => string.Equals(name.Trim(), SandboxHeader, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"The {SandboxHeader} header is set by the Sandbox option only.", nameof(message));
+
+        var tags = (string.IsNullOrWhiteSpace(_options.Tag) ? message.Tags : message.Tags.Prepend(_options.Tag))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var headers = new Dictionary<string, string>(message.Headers);
+        if (_options.Sandbox)
+            headers[SandboxHeader] = "drop";
 
         var body = new SendRequest(
             new Address(_options.SenderEmail, _options.SenderName),
@@ -88,8 +104,8 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
             message.HtmlBody,
             string.IsNullOrWhiteSpace(message.ReplyTo) ? null : new Address(message.ReplyTo, null),
             message.Attachments.Count == 0 ? null : message.Attachments.Select(a => new Attachment(a.Name, Convert.ToBase64String(a.Content))).ToList(),
-            string.IsNullOrWhiteSpace(_options.Tag) ? null : [_options.Tag],
-            _options.Sandbox ? SandboxHeaders : null);
+            tags.Count == 0 ? null : tags,
+            headers.Count == 0 ? null : headers);
 
         try
         {
@@ -104,7 +120,7 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
 
             var error = await ReadErrorAsync(response, cancellationToken);
             Log.Refused(logger, (int)response.StatusCode, error);
-            return new EmailResult(false, Error: error);
+            return new EmailResult(false, Error: error) { Status = (int)response.StatusCode };
         }
         // Report a connection that fails or times out like a refusal, so an email never breaks the
         // request that sends it. Only the caller's own cancellation passes through.
@@ -130,6 +146,46 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         return new EmailStats(days, report.Requests, report.Delivered, report.HardBounces, report.SoftBounces,
             report.SpamReports, report.Blocked, report.Invalid);
     }
+
+    public async Task<IReadOnlyList<SentEmail>> FindAsync(string recipient, string tag, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(recipient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        var found = new List<SentEmail>();
+        var offset = 0;
+        int count;
+        do
+        {
+            var page = await ReadLogAsync($"email={Uri.EscapeDataString(recipient)}&limit={LogPageSize}&offset={offset}", cancellationToken);
+            var emails = page.TransactionalEmails ?? [];
+            if (emails.Count == 0)
+                break;
+            found.AddRange(emails.Where(e => e.Tags?.Contains(tag, StringComparer.Ordinal) == true).Select(ToSentEmail));
+            offset += emails.Count;
+            count = page.Count;
+        }
+        while (offset < count);
+        return found;
+    }
+
+    public async Task<SentEmail?> FindByMessageIdAsync(string messageId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        var page = await ReadLogAsync($"messageId={Uri.EscapeDataString(messageId)}", cancellationToken);
+        return page.TransactionalEmails is [var email, ..] ? ToSentEmail(email) : null;
+    }
+
+    private async Task<EmailLogPage> ReadLogAsync(string query, CancellationToken cancellationToken)
+    {
+        using var request = Request(HttpMethod.Get, $"smtp/emails?{query}");
+        using var response = await http.SendAsync(request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<EmailLogPage>(Json, cancellationToken)
+            ?? throw new JsonException("Brevo answered the email log with an empty body.");
+    }
+
+    private static SentEmail ToSentEmail(LoggedEmail email) =>
+        new(email.MessageId ?? string.Empty, email.Email ?? string.Empty, email.Subject ?? string.Empty, email.Date, email.Tags ?? []);
 
     private HttpRequestMessage Request(HttpMethod method, string path)
     {
@@ -162,6 +218,8 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         IReadOnlyDictionary<string, string>? Headers);
     private sealed record SendResponse(string? MessageId);
     private sealed record ErrorResponse(string? Code, string? Message);
+    private sealed record EmailLogPage(int Count, IReadOnlyList<LoggedEmail>? TransactionalEmails);
+    private sealed record LoggedEmail(string? MessageId, string? Email, string? Subject, DateTimeOffset Date, IReadOnlyList<string>? Tags);
 
     private sealed class AggregatedReport
     {
