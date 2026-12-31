@@ -159,7 +159,7 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         var offset = 0;
         for (var pages = 0; pages < MaxLogPages; pages++)
         {
-            var page = await ReadLogAsync($"email={Uri.EscapeDataString(recipient)}&limit={LogPageSize}&offset={offset}", cancellationToken);
+            var page = await ReadLogAsync($"email={Uri.EscapeDataString(recipient.ToLowerInvariant())}&limit={LogPageSize}&offset={offset}", cancellationToken);
             var emails = page.TransactionalEmails ?? [];
             if (emails.Count == 0)
             {

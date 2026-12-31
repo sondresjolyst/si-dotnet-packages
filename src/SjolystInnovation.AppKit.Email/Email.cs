@@ -46,10 +46,11 @@ public sealed record EmailResult(bool Sent, string? MessageId = null, string? Er
     public string? Code { get; init; }
 
     /// <summary>
-    /// Whether an email that was not accepted may still have gone out. Only a refusal with a 4xx status is
-    /// sure. A failed connection, a timeout, or a 5xx status leaves it open.
+    /// Whether an email that was not accepted may still have gone out. A failed connection, a timeout, or a
+    /// 5xx status leaves it open. So does Brevo's <c>duplicate_parameter</c> code, because Brevo already
+    /// processed an email with the same idempotency key. Any other refusal with a 4xx status is sure.
     /// </summary>
-    public bool MayHaveBeenAccepted => !Sent && (Status is null || Status >= 500);
+    public bool MayHaveBeenAccepted => !Sent && (Status is null || Status >= 500 || Code == "duplicate_parameter");
 }
 
 /// <summary>The delivery counts over the last days, including today.</summary>
@@ -99,8 +100,9 @@ public sealed record SentEmail(string MessageId, string To, string Subject, Date
 public interface IEmailLog
 {
     /// <summary>
-    /// Finds the emails to <paramref name="recipient"/> that were sent with <paramref name="tag"/>. Pass the
-    /// address exactly as the email was sent to it. Throws when <paramref name="recipient"/> or
+    /// Finds the emails to <paramref name="recipient"/> that were sent with <paramref name="tag"/>. Brevo stores
+    /// addresses in lower case and matches them by exact case, so the recipient is looked up in lower case.
+    /// Throws when <paramref name="recipient"/> or
     /// <paramref name="tag"/> is blank, or the log cannot be read in full, and never answers none on an
     /// error. The Brevo log looks only at the last 30 days and leaves out every email sent in sandbox mode,
     /// so such emails are never found. An empty answer right after a lost answer to a send does not prove the

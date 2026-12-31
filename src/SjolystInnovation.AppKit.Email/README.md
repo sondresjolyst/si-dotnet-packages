@@ -81,11 +81,12 @@ is left out.
 | --- | --- |
 | Brevo accepts it | `Sent` is true and `MessageId` is Brevo's ID. `Status` is null. |
 | Brevo refuses it with a 4xx status | `Sent` is false, `Status` is the HTTP status, `Code` is Brevo's error code, and `Error` holds Brevo's code and message. `MayHaveBeenAccepted` is false. The client logs it as an error. |
+| Brevo refuses a repeated idempotency key | As for a 4xx, with `Status` 400 and `Code` `duplicate_parameter`. `MayHaveBeenAccepted` is true, because Brevo already processed an email with this key. |
 | Brevo answers with a 5xx status | As for a 4xx, but `MayHaveBeenAccepted` is true, because the email may still have gone out. |
 | The connection fails or times out | `Sent` is false, `Status` and `Code` are null, and `Error` holds the exception message. `MayHaveBeenAccepted` is true, because Brevo may still have accepted the email. The client logs it as an error. |
 | The caller cancels | `SendAsync` throws `OperationCanceledException`. |
 
-Only a 4xx status is a sure refusal. `Code` is null when Brevo's answer has no code. The log names the
+Only a 4xx status with another code is a sure refusal. `Code` is null when Brevo's answer has no code. The log names the
 status and Brevo's reason, never the recipient.
 
 ## Tags and headers
@@ -115,8 +116,8 @@ is named `X-Sib-Sandbox` in any case, `SendAsync` throws `ArgumentException`, be
 | `FindByMessageIdAsync(messageId)` | The email with Brevo's ID, or null. |
 
 Each `SentEmail` has Brevo's `MessageId`, the recipient in `To`, the `Subject`, the `Date`, and the
-`Tags`. Pass `recipient` exactly as the email was sent to it, because Brevo does not say whether its
-filter ignores case. Brevo never logs an email sent with `Sandbox` on, so it is never found.
+`Tags`. Brevo stores addresses in lower case and matches them by exact case, so `FindAsync` looks the
+recipient up in lower case. Brevo never logs an email sent with `Sandbox` on, so it is never found.
 
 If an argument is blank, the methods throw `ArgumentException`. If Brevo answers with an error, the
 connection fails or times out, or the answer is not its log, they throw, and never answer none. If the
@@ -124,14 +125,18 @@ log ends before the count Brevo gave, or goes on past 100 pages, `FindAsync` thr
 `InvalidOperationException`. A caller that read an error as none could send the email twice.
 
 An empty answer right after a lost answer to a send does not prove the email was not sent. Brevo does
-not document how soon an accepted email shows up in its log.
+not document how soon an accepted email shows up in its log. Brevo can refuse a lookup with 429 Too
+Many Requests under its [rate limits](https://developers.brevo.com/docs/api-limits), and the lookup
+then throws `HttpRequestException`. Do not poll the log in a tight loop.
 
 ## Send an email exactly once
 
 Brevo's idempotency guide describes an `idempotencyKey` header, sent in `headers` to `smtp/email`. It
 says "The `idempotencyKey` must be a UUID" and "The TTL for `idempotencyKey` is 30 minutes". A request
 with a key used in the last 30 minutes gets a `duplicate_parameter` error, and Brevo does not process
-it. So `Code` set to `duplicate_parameter` means Brevo processed a request with that key earlier.
+it. Its message reads "Email for the idempotency key has already been processed". So `Code` set to
+`duplicate_parameter` means Brevo processed a request with that key earlier, and
+`MayHaveBeenAccepted` is true.
 
 Give each email a UUID that your app stores with it before the first attempt, and send that key on
 the first attempt and on every retry:

@@ -269,6 +269,18 @@ public sealed class BrevoClientTests : IDisposable
         Assert.Equal(mayHaveBeenAccepted, result.MayHaveBeenAccepted);
     }
 
+    [Theory]
+    [InlineData("duplicate_parameter", true)]
+    [InlineData("invalid_parameter", false)]
+    public async Task A_repeated_idempotency_key_may_have_been_accepted(string code, bool mayHaveBeenAccepted)
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.BadRequest, $$"""{"code":"{{code}}","message":"Email for the idempotency key has already been processed"}""");
+
+        var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
+
+        Assert.Equal((400, code, mayHaveBeenAccepted), (result.Status, result.Code, result.MayHaveBeenAccepted));
+    }
+
     [Fact]
     public async Task An_accepted_email_is_not_marked_as_maybe_accepted()
     {
@@ -425,6 +437,16 @@ public sealed class BrevoClientTests : IDisposable
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal("https://api.brevo.com/v3/smtp/emails?email=kari%2Bshop%40example.invalid&limit=500&offset=0", request.RequestUri!.AbsoluteUri);
         Assert.Equal("xkeysib-test", Assert.Single(request.Headers.GetValues("api-key")));
+    }
+
+    [Fact]
+    public async Task Looks_the_recipient_up_in_lower_case()
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, "{}");
+
+        await Client().FindAsync("Kari.Nordmann@Example.Invalid", "order-7");
+
+        Assert.Equal("?email=kari.nordmann%40example.invalid&limit=500&offset=0", Assert.Single(_brevo.Sent).Request.RequestUri!.Query);
     }
 
     [Fact]
