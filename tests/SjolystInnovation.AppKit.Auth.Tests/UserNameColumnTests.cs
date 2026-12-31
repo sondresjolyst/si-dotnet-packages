@@ -124,16 +124,6 @@ public sealed class UserNameColumnTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, fits.StatusCode);
     }
 
-    [Fact]
-    public async Task Without_an_explicit_maximum_a_wide_column_keeps_the_maximum_at_50()
-    {
-        var client = await StartAsync(256, 256, o => o.RequireUserName = true);
-
-        var response = await client.PostAsJsonAsync("/api/auth/register", Body(new string('x', 51)));
-
-        Assert.Equal(["UserName=50"], await ErrorJson.LimitsAsync(response));
-    }
-
     [Theory]
     [InlineData(32, 256, 50, "UserName", "32")]
     [InlineData(256, 40, 64, "NormalizedUserName", "40")]

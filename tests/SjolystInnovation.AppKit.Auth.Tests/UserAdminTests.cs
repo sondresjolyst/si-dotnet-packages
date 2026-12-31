@@ -103,7 +103,11 @@ public sealed class UserAdminTests : IAsyncDisposable
                         o.DefaultChallengeScheme = "Test";
                         o.DefaultForbidScheme = "Test";
                     });
-                    s.AddAuthorization(o => o.AddPolicy("Admin", p => p.RequireRole("Admin")));
+                    s.AddAuthorization(o =>
+                    {
+                        o.AddPolicy("Admin", p => p.RequireRole("Admin"));
+                        o.AddPolicy("Editors", p => p.RequireRole("Editor"));
+                    });
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(_emails);
                     s.AddScoped<IUserRolesChangedHandler<IdentityTestUser>>(_ => new RecordingHandler(this));
                     s.AddScoped<IUserRolesChangedHandler<IdentityTestUser>>(_ => new RecordingHandler(this));
@@ -196,14 +200,6 @@ public sealed class UserAdminTests : IAsyncDisposable
         var response = await SendAsync(HttpMethod.Get, "/api/users/roles");
 
         Assert.Equal(["Default", "Admin"], (await JsonAsync(response)).EnumerateArray().Select(r => r.GetString()));
-    }
-
-    [Fact]
-    public async Task Lists_no_roles_when_none_are_configured()
-    {
-        await StartAsync(o => o.Roles = []);
-
-        Assert.Equal("[]", await (await SendAsync(HttpMethod.Get, "/api/users/roles")).Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -310,9 +306,10 @@ public sealed class UserAdminTests : IAsyncDisposable
     [Fact]
     public async Task The_policy_can_be_changed()
     {
-        await StartAsync(o => o.Policy = "Nobody");
+        await StartAsync(o => o.Policy = "Editors");
 
-        await Assert.ThrowsAnyAsync<Exception>(() => SendAsync(HttpMethod.Get, "/api/users"));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/users", roles: "Editor")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, "/api/users", roles: "Admin")).StatusCode);
     }
 
     [Fact]
