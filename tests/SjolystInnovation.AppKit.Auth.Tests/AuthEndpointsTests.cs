@@ -2,6 +2,8 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
@@ -80,7 +82,7 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
     }
 
     private async Task StartAsync(Action<AppKitAuthEndpointOptions<IdentityTestUser>>? configure = null, string prefix = "/api/auth", bool fileDb = false, Dictionary<string, string?>? configuration = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null, bool signInByDefault = false)
     {
         // Parallel requests need their own connections, so they run on a database file.
         if (fileDb)
@@ -108,11 +110,27 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
                     s.AddAppKitAuth<IdentityTestDbContext>(context.Configuration.GetSection("Jwt"));
                     s.AddSingleton<IAuthEmails<IdentityTestUser>>(_emails);
                     services?.Invoke(s);
+                    if (signInByDefault)
+                    {
+                        s.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
+                        s.PostConfigure<AuthenticationOptions>(o =>
+                        {
+                            o.DefaultScheme = "Test";
+                            o.DefaultAuthenticateScheme = "Test";
+                            o.DefaultChallengeScheme = "Test";
+                        });
+                        s.AddAuthorization(o => o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+                    }
                     s.AddRouting();
                 })
                 .Configure(app =>
                 {
                     app.UseRouting();
+                    if (signInByDefault)
+                    {
+                        app.UseAuthentication();
+                        app.UseAuthorization();
+                    }
                     app.UseEndpoints(e => e.MapAppKitAuth<IdentityTestUser, IdentityTestDbContext>(prefix, configure));
                 }))
             .Build();
@@ -818,6 +836,19 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_password_without_a_lowercase_letter_has_its_own_code_and_no_limit()
+    {
+        await StartAsync();
+        await UserAsync();
+        var code = await CodeForAsync();
+
+        var weak = await PostAsync("reset-password", new { email = "u1@example.invalid", code, newPassword = "PASSWORD12" });
+
+        Assert.Equal(["NewPassword=passwordRequiresLower"], await ErrorJson.FieldCodesAsync(weak));
+        Assert.Empty(await ErrorJson.LimitsAsync(weak));
+    }
+
+    [Fact]
     public async Task Resetting_with_missing_fields_is_a_validation_problem()
     {
         await StartAsync();
@@ -826,5 +857,31 @@ public sealed class AuthEndpointsTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(["Code=required", "NewPassword=required"], await ErrorJson.FieldCodesAsync(response));
+    }
+
+    // The app here signs everyone in by default, as an app with a fallback policy does, so only the endpoints' own opt-out lets the calls through.
+    [Fact]
+    public async Task Every_endpoint_is_anonymous_and_a_post()
+    {
+        await StartAsync(signInByDefault: true);
+        await UserAsync();
+
+        var login = await PostAsync("login", new { email = "u1@example.invalid", password = Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var json = await JsonAsync(login);
+        var refresh = await PostAsync("refresh-token", new { token = json.GetProperty("token").GetString(), refreshToken = json.GetProperty("refreshToken").GetString() });
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        var refreshToken = (await JsonAsync(refresh)).GetProperty("refreshToken").GetString();
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync("logout", new { refreshToken })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("request-password-reset", new { email = "u1@example.invalid" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync("reset-password", new { email = "u1@example.invalid", code = "WRONG1", newPassword = "NewPassword2" })).StatusCode);
+
+        // A signed-in caller, so the fallback policy does not answer the GET first.
+        foreach (var path in new[] { "login", "refresh-token", "logout", "request-password-reset", "reset-password" })
+        {
+            using var get = new HttpRequestMessage(HttpMethod.Get, $"/api/auth/{path}");
+            get.Headers.Add("X-Test-User", "u1");
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await _client.SendAsync(get)).StatusCode);
+        }
     }
 }

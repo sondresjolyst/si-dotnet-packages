@@ -104,6 +104,16 @@ public sealed class AccountConsentTests : IDisposable
         Assert.Single(Rows("bob"));
     }
 
+    // A swallowed save would answer the caller as if the acceptance were stored and lose the consent record.
+    [Fact]
+    public async Task A_failed_save_of_a_consent_is_not_swallowed_so_no_record_is_lost()
+    {
+        await using var db = NewContext();
+
+        // There is no user "ghost", so the foreign key fails and no row exists for the key.
+        await Assert.ThrowsAsync<DbUpdateException>(() => Service(db).RecordAsync("ghost", "terms", "v1", "register"));
+    }
+
     [Fact]
     public async Task Hard_deleting_the_user_deletes_the_consent_rows()
     {
