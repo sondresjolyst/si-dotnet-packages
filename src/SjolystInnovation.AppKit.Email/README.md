@@ -14,8 +14,8 @@ The package targets .NET 11 (`net11.0`), so your app must target .NET 11 or late
 
 ## Get started
 
-`AddAppKitBrevo` registers `IEmailSender` and `IEmailStats` with settings from the configuration
-section you pass.
+`AddAppKitBrevo` registers `IEmailSender`, `IEmailStats` and `IEmailLog` with settings from the
+configuration section you pass.
 
 ```csharp
 using System.Net;
@@ -56,8 +56,8 @@ public sealed record ContactRequest(string Email, string Message);
 | `SenderEmail` | None | The From address. Brevo must know it as a sender. Required. |
 | `SenderName` | None | The From name. Required. |
 | `BaseUrl` | `https://api.brevo.com/v3/` | The API root. Point it at a fake Brevo in tests. |
-| `Tag` | None | Sent in `tags` on each email, and the statistics count only emails with it. Useful when several apps share one Brevo account. |
-| `Sandbox` | `false` | When true, each email carries the `X-Sib-Sandbox: drop` header. Brevo accepts it but neither delivers nor logs it. |
+| `Tag` | None | Sent in `tags` on each email, before the message's own tags, and the statistics count only emails with it. Useful when several apps share one Brevo account. |
+| `Sandbox` | `false` | When true, each email carries the `X-Sib-Sandbox: drop` header. Brevo accepts it but neither delivers nor logs it, so `IEmailLog` never finds it. |
 
 If the key, the sender address, or the sender name is missing, or the API root is not an absolute
 URL, the app fails to start. The error names the setting by its full path, such as
@@ -79,12 +79,82 @@ is left out.
 
 | Outcome | Result |
 | --- | --- |
-| Brevo accepts it | `Sent` is true and `MessageId` is Brevo's ID. |
-| Brevo refuses it | `Sent` is false and `Error` holds Brevo's code and message. The client logs it as an error. |
-| The connection fails or times out | `Sent` is false and `Error` holds the exception message. The client logs it as an error. |
+| Brevo accepts it | `Sent` is true and `MessageId` is Brevo's ID. `Status` is null. |
+| Brevo refuses it with a 4xx status | `Sent` is false, `Status` is the HTTP status, `Code` is Brevo's error code, and `Error` holds Brevo's code and message. `MayHaveBeenAccepted` is false. The client logs it as an error. |
+| Brevo refuses a repeated idempotency key | As for a 4xx, with `Status` 400 and `Code` `duplicate_parameter`. `MayHaveBeenAccepted` is true, because Brevo already processed an email with this key. |
+| Brevo answers with a 5xx status | As for a 4xx, but `MayHaveBeenAccepted` is true, because the email may still have gone out. |
+| The connection fails or times out | `Sent` is false, `Status` and `Code` are null, and `Error` holds the exception message. `MayHaveBeenAccepted` is true, because Brevo may still have accepted the email. The client logs it as an error. |
 | The caller cancels | `SendAsync` throws `OperationCanceledException`. |
 
-The log names the status and Brevo's reason, never the recipient.
+Only a 4xx status with another code is a sure refusal. `Code` is null when Brevo's answer has no code. The log names the
+status and Brevo's reason, never the recipient.
+
+## Tags and headers
+
+```csharp
+await email.SendAsync(new EmailMessage("kari@example.no", "Your receipt", html)
+{
+    Tags = ["order-7"],
+    Headers = new Dictionary<string, string> { ["X-Order-Id"] = "7" },
+});
+```
+
+`Tags` are sent in `tags`, after the `Tag` setting. A tag sent twice is sent once, and tags differ by
+case. `Headers` are sent in `headers`, next to `X-Sib-Sandbox: drop` when `Sandbox` is on. Brevo's API
+reference says header names must use Title-Case-Format, and headers not in this format "are
+automatically converted". It does not support standard email headers. If a tag is blank, or a header
+is named `X-Sib-Sandbox` in any case, `SendAsync` throws `ArgumentException`, because only the
+`Sandbox` setting turns sandbox mode on.
+
+## Find a sent email
+
+`IEmailLog` reads Brevo's log of sent emails from `smtp/emails`.
+
+| Method | Answer |
+| --- | --- |
+| `FindAsync(recipient, tag)` | Every email to `recipient` with `tag` among its tags, from the last 30 days. Tags match by exact case. |
+| `FindByMessageIdAsync(messageId)` | The email with Brevo's ID, or null. |
+
+Each `SentEmail` has Brevo's `MessageId`, the recipient in `To`, the `Subject`, the `Date`, and the
+`Tags`. Brevo stores addresses in lower case and matches them by exact case, so `FindAsync` looks the
+recipient up in lower case. Brevo never logs an email sent with `Sandbox` on, so it is never found.
+
+If an argument is blank, the methods throw `ArgumentException`. If Brevo answers with an error, the
+connection fails or times out, or the answer is not its log, they throw, and never answer none. If the
+log ends before the count Brevo gave, or goes on past 100 pages, `FindAsync` throws
+`InvalidOperationException`. A caller that read an error as none could send the email twice.
+
+An empty answer right after a lost answer to a send does not prove the email was not sent. Brevo does
+not document how soon an accepted email shows up in its log. Brevo can refuse a lookup with 429 Too
+Many Requests under its [rate limits](https://developers.brevo.com/docs/api-limits), and the lookup
+then throws `HttpRequestException`. Do not poll the log in a tight loop.
+
+## Send an email exactly once
+
+Brevo's idempotency guide describes an `idempotencyKey` header, sent in `headers` to `smtp/email`. It
+says "The `idempotencyKey` must be a UUID" and "The TTL for `idempotencyKey` is 30 minutes". A request
+with a key used in the last 30 minutes gets a `duplicate_parameter` error, and Brevo does not process
+it. Its message reads "Email for the idempotency key has already been processed". So `Code` set to
+`duplicate_parameter` means Brevo processed a request with that key earlier, and
+`MayHaveBeenAccepted` is true.
+
+Give each email a UUID that your app stores with it before the first attempt, and send that key on
+the first attempt and on every retry:
+
+```csharp
+var message = new EmailMessage(order.Email, "Your receipt", html)
+{
+    Tags = [$"receipt-{order.Id}"],
+    Headers = new Dictionary<string, string> { ["idempotencyKey"] = order.ReceiptKey.ToString() },
+};
+var result = await email.SendAsync(message, cancellationToken);
+var sent = result.Sent || result.Code == "duplicate_parameter";
+```
+
+If `sent` is false and `MayHaveBeenAccepted` is true, send the same message again within 30 minutes of
+the first attempt. After 30 minutes the key no longer guards the email. Before a retry then, call
+`FindAsync` with the recipient and the tag as a fallback. An email it finds went out. An empty answer
+does not prove that it did not.
 
 ## Branded layout
 
