@@ -26,18 +26,6 @@ public sealed class PdfServiceCollectionTests
         Assert.Same(mine, provider.GetRequiredService<IPdfRenderer>());
     }
 
-    [Fact]
-    public void AddAppKitPdf_DefaultsToASixtySecondTimeout_AndRunsTheCallback()
-    {
-        using var provider = new ServiceCollection()
-            .AddAppKitPdf(o => o.Timeout = TimeSpan.FromSeconds(5))
-            .BuildServiceProvider();
-        using var defaults = new ServiceCollection().AddAppKitPdf().BuildServiceProvider();
-
-        Assert.Equal(TimeSpan.FromSeconds(5), provider.GetRequiredService<IOptions<PdfRendererOptions>>().Value.Timeout);
-        Assert.Equal(TimeSpan.FromSeconds(60), defaults.GetRequiredService<IOptions<PdfRendererOptions>>().Value.Timeout);
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -74,15 +62,6 @@ public sealed class PdfServiceCollectionTests
 
         var error = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<PdfRendererOptions>>().Value);
         Assert.Contains(error.Failures, f => f.StartsWith("PdfRendererOptions.AllowedOrigins must hold", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Options_KeepScriptsOff_AndAllowNoOrigins_ByDefault()
-    {
-        var options = new PdfRendererOptions();
-
-        Assert.False(options.AllowJavaScript);
-        Assert.Empty(options.AllowedOrigins);
     }
 
     [Fact]

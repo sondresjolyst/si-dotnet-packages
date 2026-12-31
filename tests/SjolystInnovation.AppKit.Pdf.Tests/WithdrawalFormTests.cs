@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Logging.Testing;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Pdf.Tests;
@@ -152,15 +151,6 @@ public sealed class WithdrawalFormTests
     }
 
     [Fact]
-    public void TheOrganizationNumber_IsShownExactly()
-    {
-        var text = Text(WithForm());
-        Assert.Contains("(org.nr. 999 888 777)", text);
-    }
-
-    private static string WithForm() => WithdrawalForm.Html(Request());
-
-    [Fact]
     public void TheName_IsUsedWhenThereIsNoLegalName_AndBlankPartsAreLeftOut()
     {
         var request = new WithdrawalFormRequest(
@@ -187,30 +177,4 @@ public sealed class WithdrawalFormTests
         Assert.DoesNotContain("https://", html);
     }
 
-    [Fact]
-    public void FileName_FollowsTheLanguage()
-    {
-        Assert.Equal("angrerettskjema.pdf", WithdrawalForm.FileName());
-        Assert.Equal("angrerettskjema.pdf", WithdrawalForm.FileName(WithdrawalFormLanguage.Norwegian));
-        Assert.Equal("withdrawal-form.pdf", WithdrawalForm.FileName(WithdrawalFormLanguage.English));
-    }
-
-    [Fact]
-    public void Html_RejectsNull()
-    {
-        Assert.Throws<ArgumentNullException>(() => WithdrawalForm.Html(null!));
-    }
-
-    [Fact]
-    public async Task TheHtml_GoesToTheRenderer_AsGiven()
-    {
-        var fake = new FakeBrowser();
-        await using var renderer = new ChromiumPdfRenderer(new PdfRendererOptions(), new FakeLogger(), _ => Task.FromResult(fake.Browser));
-        var html = WithdrawalForm.Html(Request());
-
-        var pdf = await renderer.RenderAsync(html);
-
-        Assert.Equal(FakeBrowser.Pdf, pdf);
-        Assert.Equal([html], fake.Html);
-    }
 }

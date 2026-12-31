@@ -266,8 +266,12 @@ public sealed class ChromiumPdfRendererTests
     {
         await using var renderer = Renderer();
         await renderer.RenderAsync("<p>1</p>");
-        _launched[0].OnSetContent = () => new TaskCompletionSource().Task;
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var cancel = new CancellationTokenSource();
+        _launched[0].OnSetContent = () =>
+        {
+            cancel.Cancel();
+            return new TaskCompletionSource().Task;
+        };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renderer.RenderAsync("<p>2</p>", cancel.Token).WaitAsync(Bound));
 
@@ -335,16 +339,11 @@ public sealed class ChromiumPdfRendererTests
     [InlineData("file:///etc/passwd", false)]
     [InlineData("about:srcdoc", false)]
     [InlineData("not a url", false)]
-    public void IsAllowed_LetsThroughDataUrls_AboutBlank_AndExactOriginsOnly(string url, bool allowed)
+    [InlineData("https://cdn.example.com/x", false, false)]
+    [InlineData("data:,x", true, false)]
+    public void IsAllowed_LetsThroughDataUrls_AboutBlank_AndExactOriginsOnly(string url, bool allowed, bool withOrigin = true)
     {
-        Assert.Equal(allowed, ChromiumPdfRenderer.IsAllowed(url, ["https://cdn.example.com"]));
-    }
-
-    [Fact]
-    public void IsAllowed_WithNoOrigins_BlocksEveryNetworkUrl()
-    {
-        Assert.False(ChromiumPdfRenderer.IsAllowed("https://cdn.example.com/x", []));
-        Assert.True(ChromiumPdfRenderer.IsAllowed("data:,x", []));
+        Assert.Equal(allowed, ChromiumPdfRenderer.IsAllowed(url, withOrigin ? ["https://cdn.example.com"] : []));
     }
 
     [Fact]

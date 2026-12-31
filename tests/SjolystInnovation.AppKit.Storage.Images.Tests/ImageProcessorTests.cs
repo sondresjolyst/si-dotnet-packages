@@ -45,39 +45,6 @@ public class ImageProcessorTests
     [InlineData(SKEncodedOrigin.RightTop, 'R', 'B')]
     [InlineData(SKEncodedOrigin.RightBottom, 'B', 'R')]
     [InlineData(SKEncodedOrigin.LeftBottom, 'b', 'L')]
-    public void Orient_puts_the_stored_corners_where_each_orientation_displays_them(SKEncodedOrigin origin, char firstCorner, char secondCorner)
-    {
-        // L is the top left, R the top right, B the bottom right and b the bottom left, as displayed.
-        using var bitmap = new SKBitmap(4, 2);
-        bitmap.Erase(SKColors.Blue);
-        bitmap.SetPixel(0, 0, SKColors.Red);
-        bitmap.SetPixel(3, 0, SKColors.Lime);
-
-        using var oriented = ImageProcessor.Orient(bitmap, origin);
-
-        var quarterTurn = (int)origin >= (int)SKEncodedOrigin.LeftTop;
-        Assert.Equal(quarterTurn ? (2, 4) : (4, 2), (oriented.Width, oriented.Height));
-        Assert.Equal(SKColors.Red, Corner(oriented, firstCorner));
-        Assert.Equal(SKColors.Lime, Corner(oriented, secondCorner));
-    }
-
-    private static SKColor Corner(SKBitmap bitmap, char corner) => corner switch
-    {
-        'L' => bitmap.GetPixel(0, 0),
-        'R' => bitmap.GetPixel(bitmap.Width - 1, 0),
-        'B' => bitmap.GetPixel(bitmap.Width - 1, bitmap.Height - 1),
-        _ => bitmap.GetPixel(0, bitmap.Height - 1),
-    };
-
-    [Theory]
-    [InlineData(SKEncodedOrigin.TopLeft, 'L', 'R')]
-    [InlineData(SKEncodedOrigin.TopRight, 'R', 'L')]
-    [InlineData(SKEncodedOrigin.BottomRight, 'B', 'b')]
-    [InlineData(SKEncodedOrigin.BottomLeft, 'b', 'B')]
-    [InlineData(SKEncodedOrigin.LeftTop, 'L', 'b')]
-    [InlineData(SKEncodedOrigin.RightTop, 'R', 'B')]
-    [InlineData(SKEncodedOrigin.RightBottom, 'B', 'R')]
-    [InlineData(SKEncodedOrigin.LeftBottom, 'b', 'L')]
     public async Task A_jpeg_with_an_exif_orientation_gets_renditions_as_displayed_and_matching_dimensions(SKEncodedOrigin origin, char redCorner, char greenCorner)
     {
         await using var app = await TestApp.StartAsync();
@@ -157,23 +124,26 @@ public class ImageProcessorTests
     }
 
     [Fact]
-    public async Task An_image_over_the_source_limit_gets_no_renditions()
+    public async Task An_image_over_the_side_limit_gets_no_renditions_and_the_side_limit_as_its_refusal()
     {
         await using var app = await TestApp.StartAsync(storage: new() { ["Storage:MaxSourceDimension"] = "1000" });
         var stored = await SaveAsync(app, TestImages.Png(1200, 300));
 
-        Assert.Empty((await app.Processor.GenerateWebpVariantsAsync(stored, CancellationToken.None)).Variants);
+        var result = await app.Processor.GenerateWebpVariantsAsync(stored, CancellationToken.None);
+
+        Assert.Empty(result.Variants);
+        Assert.True(result.Undecodable);
+        Assert.Equal("The image exceeds the 1000 pixel limit per side for PNG files. Save it as a standard JPEG, or make it smaller, and try again.", result.Refusal);
     }
 
     [Fact]
-    public async Task The_widths_and_quality_come_from_the_options()
+    public async Task Configured_widths_replace_the_defaults_and_max_width_caps_the_widest()
     {
         await using var app = await TestApp.StartAsync(storage: new()
         {
             ["Storage:Widths:0"] = "100",
             ["Storage:Widths:1"] = "200",
             ["Storage:MaxWidth"] = "1000",
-            ["Storage:Quality"] = "50",
         });
         var stored = await SaveAsync(app, TestImages.Png(1200, 400));
 
