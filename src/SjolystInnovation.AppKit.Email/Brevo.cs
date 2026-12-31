@@ -32,7 +32,8 @@ public sealed class BrevoOptions
 
     /// <summary>
     /// When true, each email is sent with the <c>X-Sib-Sandbox: drop</c> header, so Brevo accepts it
-    /// without delivering it or logging it. Defaults to false.
+    /// without delivering it or logging it. Defaults to false. Only this setting turns sandbox mode on, so
+    /// sending a message with its own <c>X-Sib-Sandbox</c> header throws <see cref="ArgumentException"/>.
     /// </summary>
     public bool Sandbox { get; set; }
 }
@@ -76,7 +77,10 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
     private const string SandboxHeader = "X-Sib-Sandbox";
 
     // Brevo documents 500 as the default page size of its email log.
-    private const int LogPageSize = 500;
+    internal const int LogPageSize = 500;
+
+    // 100 pages hold 50 000 emails to one recipient, far more than a real 30 day log, so a log that goes on is a fault.
+    internal const int MaxLogPages = 100;
 
     private readonly BrevoOptions _options = options.Value;
 
@@ -118,9 +122,9 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
                 return new EmailResult(true, sent?.MessageId);
             }
 
-            var error = await ReadErrorAsync(response, cancellationToken);
+            var (error, code) = await ReadErrorAsync(response, cancellationToken);
             Log.Refused(logger, (int)response.StatusCode, error);
-            return new EmailResult(false, Error: error) { Status = (int)response.StatusCode };
+            return new EmailResult(false, Error: error) { Status = (int)response.StatusCode, Code = code };
         }
         // Report a connection that fails or times out like a refusal, so an email never breaks the
         // request that sends it. Only the caller's own cancellation passes through.
@@ -153,19 +157,22 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         var found = new List<SentEmail>();
         var offset = 0;
-        int count;
-        do
+        for (var pages = 0; pages < MaxLogPages; pages++)
         {
             var page = await ReadLogAsync($"email={Uri.EscapeDataString(recipient)}&limit={LogPageSize}&offset={offset}", cancellationToken);
             var emails = page.TransactionalEmails ?? [];
             if (emails.Count == 0)
-                break;
+            {
+                if (offset < page.Count)
+                    throw new InvalidOperationException($"Brevo's email log ended at {offset} of {page.Count} emails.");
+                return found;
+            }
             found.AddRange(emails.Where(e => e.Tags?.Contains(tag, StringComparer.Ordinal) == true).Select(ToSentEmail));
             offset += emails.Count;
-            count = page.Count;
+            if (page.Count is { } count ? offset >= count : emails.Count < LogPageSize)
+                return found;
         }
-        while (offset < count);
-        return found;
+        throw new InvalidOperationException($"Brevo's email log did not end within {MaxLogPages} pages.");
     }
 
     public async Task<SentEmail?> FindByMessageIdAsync(string messageId, CancellationToken cancellationToken = default)
@@ -196,19 +203,21 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         return request;
     }
 
-    private static async Task<string> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<(string Error, string? Code)> ReadErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
+        string? code = null;
         try
         {
             var error = await response.Content.ReadFromJsonAsync<ErrorResponse>(Json, cancellationToken);
+            code = string.IsNullOrEmpty(error?.Code) ? null : error.Code;
             if (!string.IsNullOrEmpty(error?.Message))
-                return string.IsNullOrEmpty(error.Code) ? error.Message : $"{error.Code}: {error.Message}";
+                return (code is null ? error.Message : $"{code}: {error.Message}", code);
         }
         // If the body is not Brevo's error JSON, the status code is the reason.
         catch (JsonException)
         {
         }
-        return $"HTTP {(int)response.StatusCode}";
+        return ($"HTTP {(int)response.StatusCode}", code);
     }
 
     private sealed record Address(string Email, string? Name);
@@ -218,7 +227,7 @@ internal sealed partial class BrevoClient(HttpClient http, IOptions<BrevoOptions
         IReadOnlyDictionary<string, string>? Headers);
     private sealed record SendResponse(string? MessageId);
     private sealed record ErrorResponse(string? Code, string? Message);
-    private sealed record EmailLogPage(int Count, IReadOnlyList<LoggedEmail>? TransactionalEmails);
+    private sealed record EmailLogPage(int? Count, IReadOnlyList<LoggedEmail>? TransactionalEmails);
     private sealed record LoggedEmail(string? MessageId, string? Email, string? Subject, DateTimeOffset Date, IReadOnlyList<string>? Tags);
 
     private sealed class AggregatedReport

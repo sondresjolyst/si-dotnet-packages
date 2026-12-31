@@ -224,7 +224,7 @@ public sealed class BrevoClientTests : IDisposable
 
         var result = await Client().SendAsync(new EmailMessage("not-an-email", "S", "B"));
 
-        Assert.Equal(new EmailResult(false, Error: "invalid_parameter: email is not valid in to") { Status = 400 }, result);
+        Assert.Equal(new EmailResult(false, Error: "invalid_parameter: email is not valid in to") { Status = 400, Code = "invalid_parameter" }, result);
         var log = Assert.Single(_logger.Collector.GetSnapshot());
         Assert.Equal(LogLevel.Error, log.Level);
         Assert.Contains("status 400", log.Message, StringComparison.Ordinal);
@@ -250,6 +250,29 @@ public sealed class BrevoClientTests : IDisposable
         var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
 
         Assert.Equal(new EmailResult(false, Error: "HTTP 502") { Status = 502 }, result);
+        Assert.Null(result.Code);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, false)]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.InternalServerError, true)]
+    [InlineData(HttpStatusCode.BadGateway, true)]
+    [InlineData(HttpStatusCode.GatewayTimeout, true)]
+    public async Task Only_a_4xx_refusal_is_sure_the_email_did_not_go_out(HttpStatusCode status, bool mayHaveBeenAccepted)
+    {
+        _brevo.Respond = _ => Json(status, """{"code":"failure","message":"Failed"}""");
+
+        var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
+
+        Assert.Equal(mayHaveBeenAccepted, result.MayHaveBeenAccepted);
+    }
+
+    [Fact]
+    public async Task An_accepted_email_is_not_marked_as_maybe_accepted()
+    {
+        Assert.False((await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"))).MayHaveBeenAccepted);
     }
 
     [Fact]
@@ -260,6 +283,7 @@ public sealed class BrevoClientTests : IDisposable
         var result = await Client().SendAsync(new EmailMessage("kari@example.invalid", "S", "B"));
 
         Assert.Equal(new EmailResult(false, Error: "No such host is known."), result);
+        Assert.True(result.MayHaveBeenAccepted);
         Assert.Equal(LogLevel.Error, Assert.Single(_logger.Collector.GetSnapshot()).Level);
     }
 
@@ -272,6 +296,7 @@ public sealed class BrevoClientTests : IDisposable
 
         Assert.False(result.Sent);
         Assert.Null(result.Status);
+        Assert.True(result.MayHaveBeenAccepted);
     }
 
     [Fact]
@@ -368,8 +393,8 @@ public sealed class BrevoClientTests : IDisposable
         Assert.Empty(_brevo.Sent);
     }
 
-    private static string LogPage(int count, params string[] emails) =>
-        $$"""{"count":{{count}},"transactionalEmails":[{{string.Join(',', emails)}}]}""";
+    private static string LogPage(int? count, params string[] emails) =>
+        $$"""{{{(count is null ? "" : $"\"count\":{count},")}}"transactionalEmails":[{{string.Join(',', emails)}}]}""";
 
     private static string Logged(string messageId, params string[] tags) =>
         JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -427,17 +452,39 @@ public sealed class BrevoClientTests : IDisposable
             _brevo.Sent.Select(s => s.Request.RequestUri!.Query));
     }
 
-    [Fact]
-    public async Task Stops_reading_on_an_empty_page()
+    [Fact(Timeout = 30_000)]
+    public async Task A_full_page_without_a_count_reads_the_next_page()
+    {
+        var full = Enumerable.Range(0, BrevoClient.LogPageSize).Select(i => Logged($"<{i}@x>", i == 0 ? "order-7" : "order-8")).ToArray();
+        _brevo.Respond = request => request.RequestUri!.Query.EndsWith("offset=0", StringComparison.Ordinal)
+            ? Json(HttpStatusCode.OK, LogPage(null, full))
+            : Json(HttpStatusCode.OK, LogPage(null, Logged("<last@x>", "order-7")));
+
+        var found = await Client().FindAsync("kari@example.invalid", "order-7", TestContext.Current.CancellationToken);
+
+        Assert.Equal(["<0@x>", "<last@x>"], found.Select(e => e.MessageId));
+        Assert.EndsWith("offset=500", _brevo.Sent[1].Request.RequestUri!.Query, StringComparison.Ordinal);
+        Assert.Equal(2, _brevo.Sent.Count);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task An_empty_page_before_the_count_throws()
     {
         _brevo.Respond = request => request.RequestUri!.Query.EndsWith("offset=0", StringComparison.Ordinal)
             ? Json(HttpStatusCode.OK, LogPage(5, Logged("<a@x>", "order-7")))
             : Json(HttpStatusCode.OK, LogPage(5));
 
-        var found = await Client().FindAsync("kari@example.invalid", "order-7");
-
-        Assert.Equal("<a@x>", Assert.Single(found).MessageId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Client().FindAsync("kari@example.invalid", "order-7", TestContext.Current.CancellationToken));
         Assert.Equal(2, _brevo.Sent.Count);
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task A_log_that_never_ends_throws()
+    {
+        _brevo.Respond = _ => Json(HttpStatusCode.OK, LogPage(1_000_000, Logged("<a@x>", "order-7")));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Client().FindAsync("kari@example.invalid", "order-7", TestContext.Current.CancellationToken));
+        Assert.Equal(BrevoClient.MaxLogPages, _brevo.Sent.Count);
     }
 
     [Theory]
@@ -475,6 +522,24 @@ public sealed class BrevoClientTests : IDisposable
 
         await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindAsync("kari@example.invalid", "order-7"));
         await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
+    }
+
+    [Fact]
+    public async Task A_failed_connection_to_the_log_throws()
+    {
+        _brevo.Respond = _ => throw new HttpRequestException("No such host is known.");
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindAsync("kari@example.invalid", "order-7"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
+    }
+
+    [Fact]
+    public async Task A_timeout_on_the_log_throws()
+    {
+        _brevo.Respond = _ => throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.");
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => Client().FindAsync("kari@example.invalid", "order-7"));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => Client().FindByMessageIdAsync("<id-1@smtp-relay.mailin.fr>"));
     }
 
     [Theory]

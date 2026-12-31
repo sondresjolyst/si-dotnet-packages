@@ -41,6 +41,15 @@ public sealed record EmailResult(bool Sent, string? MessageId = null, string? Er
     /// out, so the provider may have accepted the email without the answer arriving.
     /// </summary>
     public int? Status { get; init; }
+
+    /// <summary>The provider's error code for a refusal, such as <c>duplicate_parameter</c>. Null when the provider gave none.</summary>
+    public string? Code { get; init; }
+
+    /// <summary>
+    /// Whether an email that was not accepted may still have gone out. Only a refusal with a 4xx status is
+    /// sure. A failed connection, a timeout, or a 5xx status leaves it open.
+    /// </summary>
+    public bool MayHaveBeenAccepted => !Sent && (Status is null || Status >= 500);
 }
 
 /// <summary>The delivery counts over the last days, including today.</summary>
@@ -60,8 +69,7 @@ public interface IEmailSender
     /// <summary>
     /// Sends <paramref name="message"/>. A refusal or a failed connection does not throw. The sender logs
     /// it and returns a result with <see cref="EmailResult.Sent"/> set to false. Only cancellation and a
-    /// message without a recipient or with a blank tag throw. The Brevo sender also throws on a header named
-    /// <c>X-Sib-Sandbox</c>, because only its <c>Sandbox</c> setting turns sandbox mode on.
+    /// message without a recipient or with a blank tag throw.
     /// </summary>
     Task<EmailResult> SendAsync(EmailMessage message, CancellationToken cancellationToken = default);
 }
@@ -91,10 +99,12 @@ public sealed record SentEmail(string MessageId, string To, string Subject, Date
 public interface IEmailLog
 {
     /// <summary>
-    /// Finds the emails to <paramref name="recipient"/> that were sent with <paramref name="tag"/>. Throws when
-    /// <paramref name="recipient"/> or <paramref name="tag"/> is blank, or the log cannot be read, and never
-    /// answers none on an error. Brevo's log covers the last 30 days and leaves out every email sent in
-    /// sandbox mode, so such emails are never found.
+    /// Finds the emails to <paramref name="recipient"/> that were sent with <paramref name="tag"/>. Pass the
+    /// address exactly as the email was sent to it. Throws when <paramref name="recipient"/> or
+    /// <paramref name="tag"/> is blank, or the log cannot be read in full, and never answers none on an
+    /// error. The Brevo log looks only at the last 30 days and leaves out every email sent in sandbox mode,
+    /// so such emails are never found. An empty answer right after a lost answer to a send does not prove the
+    /// email was not sent, because Brevo does not document how soon an accepted email shows up in its log.
     /// </summary>
     Task<IReadOnlyList<SentEmail>> FindAsync(string recipient, string tag, CancellationToken cancellationToken = default);
 
