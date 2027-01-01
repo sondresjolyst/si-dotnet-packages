@@ -89,12 +89,14 @@ On PostgreSQL, put this at the start of `Up`, before the index changes:
 
 ```csharp
 migrationBuilder.Sql("""
+    LOCK TABLE "ContentImageVariants" IN SHARE ROW EXCLUSIVE MODE;
     DELETE FROM "ContentImageVariants" a
     USING "ContentImageVariants" b
     WHERE a."ContentImageId" = b."ContentImageId" AND a."Width" = b."Width" AND a."Id" > b."Id";
     """);
 ```
 
+The lock keeps a running older release from inserting a repeated row before the index exists.
 The files of the deleted rows stay in the image directory. A kept row whose file is gone is written
 again on the next request that serves it.
 
