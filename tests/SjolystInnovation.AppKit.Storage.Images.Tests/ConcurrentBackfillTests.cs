@@ -125,14 +125,45 @@ public class ConcurrentBackfillTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_second_rendition_of_one_image_at_one_width_is_refused(bool postgres)
+    public async Task A_rewrite_keeps_its_new_file_for_a_rendition_that_the_other_instance_could_not_write(bool postgres)
     {
         await using var pg = await DatabaseAsync(postgres);
-        await using var app = await StartAsync(pg);
-        var image = await app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(800, 400)), "photo.png", "u1"));
-        await using var db = app.Open();
-        db.Add(new ContentImageVariant { ContentImageId = image.Id, Width = 384, StoredPath = "copy.webp" });
+        await using var app = await TestApp.StartAsync(file: pg is null, postgres: pg?.ConnectionString, flaky: true);
+        var image = await UploadWithTwoLostRenditionsAsync(app);
+        await using var other = app.Open();
+        await using var db = app.Open(new BeforeFirstSave(async () =>
+        {
+            app.Flaky.Refuse = "768.webp";
+            await EnsureAsync(app, other, image, heal: true);
+            app.Flaky.Refuse = null;
+        }));
 
-        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        var ours = await EnsureAsync(app, db, image, heal: true);
+
+        var rows = await RowsAsync(app);
+        Assert.Equal([384, 640, 768, 1024, 1366, 1600], rows.Select(r => r.Width).Order());
+        Assert.Equal(rows.Select(r => (r.Id, r.StoredPath)).Order(), ours.Select(r => (r.Id, r.StoredPath)).Order());
+        Assert.All(ours, r => Assert.True(File.Exists(Path.Combine(app.Root, r.StoredPath)), $"The file of {r.Width} is gone."));
+        AssertNoStrayFiles(app, image, rows);
+    }
+
+    [Fact]
+    public async Task A_backfill_whose_commit_reply_is_lost_keeps_the_files_of_the_rows_it_committed()
+    {
+        await using var pg = await PostgresDb.CreateAsync();
+        var lose = new LoseCommitReply();
+        await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString, interceptor: lose, retryOnFailure: true);
+        var id = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var image = await app.WithDbAsync(db => db.Set<ContentImage>().AsNoTracking().SingleAsync(i => i.Id == id));
+        lose.Armed = true;
+
+        var ours = await app.WithDbAsync(db => EnsureAsync(app, db, image, heal: false));
+
+        Assert.False(lose.Armed);
+        var rows = await RowsAsync(app);
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(Ids(rows), Ids(ours));
+        Assert.All(ours, r => Assert.True(File.Exists(Path.Combine(app.Root, r.StoredPath)), $"The file of {r.Width} is gone."));
+        AssertNoStrayFiles(app, image, rows);
     }
 }

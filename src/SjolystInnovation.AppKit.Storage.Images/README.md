@@ -95,7 +95,8 @@ migrationBuilder.Sql("""
     """);
 ```
 
-The files of the deleted rows stay in the image directory.
+The files of the deleted rows stay in the image directory. A kept row whose file is gone is written
+again on the next request that serves it.
 
 Every option binds from the section you pass. To set them in code instead, pass a callback, as in
 `AddAppKitContentImages<ApplicationDbContext>(o => o.Quality = 75)`. Widths in configuration replace

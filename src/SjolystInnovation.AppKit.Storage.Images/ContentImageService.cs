@@ -535,12 +535,7 @@ internal sealed class ContentImageService<TContext>(
                 }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                if (await SaveOrFindStoredAsync(db, imageId, rows, existing, cancellationToken) is { } storedFirst)
-                {
-                    await DeleteAsync(store, generated);
-                    return storedFirst;
-                }
-                return rows;
+                return await SaveOrFindStoredAsync(db, store, imageId, rows, existing, new Dictionary<string, string>(), generated) ?? rows;
             }
 
             if (result.Undecodable)
@@ -553,6 +548,7 @@ internal sealed class ContentImageService<TContext>(
             // make for this original is dropped. One that was not written stays, and the rewrite counts as failed.
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
+            var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
@@ -566,11 +562,8 @@ internal sealed class ContentImageService<TContext>(
             // A width the plan makes that had no row gets one.
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
-            if (await SaveOrFindStoredAsync(db, imageId, rows, existing, cancellationToken) is { } stored)
-            {
-                await DeleteAsync(store, generated);
+            if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, lostPaths, generated) is { } stored)
                 return stored;
-            }
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -595,12 +588,15 @@ internal sealed class ContentImageService<TContext>(
     }
 
     /// <summary>
-    /// Saves the rows. When the save fails and the renditions at every added width are stored by then,
-    /// another instance wrote them at the same time, so the stored renditions are returned and the caller
-    /// deletes its own files. Returns null when the save went through. Any other failure is thrown.
+    /// When the save fails and renditions at every added width are stored by then, another instance wrote
+    /// them at the same time, or a retry of this save found its own rows. The stored renditions are returned.
+    /// A lost rendition that is still stored under its old path, in <paramref name="lostPaths"/> by row id,
+    /// takes the file written here for its width. The files written here that no stored row references are
+    /// deleted. Returns null when the save went through. Any other failure is thrown.
     /// </summary>
     private static async Task<List<ContentImageVariant>?> SaveOrFindStoredAsync(
-        DbContext db, string imageId, List<ContentImageVariant> added, List<ContentImageVariant> existing, CancellationToken cancellationToken)
+        DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> added, List<ContentImageVariant> existing,
+        Dictionary<string, string> lostPaths, List<GeneratedVariant> generated)
     {
         try
         {
@@ -610,9 +606,34 @@ internal sealed class ContentImageService<TContext>(
         catch (DbUpdateException) when (added.Count > 0)
         {
             Detach(db, added, existing);
-            var stored = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
+            var stored = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(CancellationToken.None);
             if (added.Any(a => stored.All(s => s.Width != a.Width)))
                 throw;
+            var healed = false;
+            foreach (var row in stored)
+            {
+                if (lostPaths.TryGetValue(row.Id, out var lost) && row.StoredPath == lost
+                    && generated.FirstOrDefault(g => g.Width == row.Width) is { } fresh)
+                {
+                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                    healed = true;
+                }
+            }
+            if (healed)
+            {
+                try
+                {
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    Detach(db, stored, []);
+                    throw;
+                }
+            }
+            var kept = stored.Select(s => s.StoredPath).ToHashSet(StringComparer.Ordinal);
+            generated.RemoveAll(g => kept.Contains(g.StoredPath));
+            await DeleteAsync(store, generated);
             return stored;
         }
     }
