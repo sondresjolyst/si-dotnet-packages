@@ -1,5 +1,7 @@
+using System.Data;
 using System.Data.Common;
 using System.Net.Sockets;
+using System.Transactions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Configuration;
@@ -113,6 +115,7 @@ public static partial class DatabaseMigrationExtensions
         // Next to the AppKit seed lock keys 0x4150_504B_4954_01xx (Auth) and 0x4150_504B_4954_02xx (SiteSettings).
         internal const long Key = 0x4150_504B_4954_0301;
 
+        private const int UnlockTimeoutSeconds = 5;
         private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
 
         private readonly DbConnection _connection;
@@ -137,7 +140,9 @@ public static partial class DatabaseMigrationExtensions
             var connection = (DbConnection)((ICloneable)database.GetDbConnection()).Clone();
             try
             {
-                await connection.OpenAsync(cancellationToken);
+                // Opened outside any ambient transaction, so the polls below never run inside one.
+                using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+                    await connection.OpenAsync(cancellationToken);
                 Log.WaitingForLock(logger);
                 // Polling holds no snapshot between tries. A CREATE INDEX CONCURRENTLY of the instance that holds
                 // the lock waits for every older snapshot, so it would wait for a blocking pg_advisory_lock forever.
@@ -148,8 +153,24 @@ public static partial class DatabaseMigrationExtensions
             }
             catch
             {
+                if (connection.State == ConnectionState.Open)
+                    await TryUnlockAfterCancelAsync(connection, logger);
                 await connection.DisposeAsync();
                 throw;
+            }
+        }
+
+        // A cancel can arrive after the server granted the lock, and a pooled session would keep it. The
+        // session holds no other advisory lock.
+        private static async Task TryUnlockAfterCancelAsync(DbConnection connection, ILogger logger)
+        {
+            try
+            {
+                await ExecuteAsync(connection, "SELECT pg_advisory_unlock_all()", CancellationToken.None, UnlockTimeoutSeconds);
+            }
+            catch (Exception ex)
+            {
+                Log.UnlockFailed(logger, ex);
             }
         }
 
@@ -171,11 +192,11 @@ public static partial class DatabaseMigrationExtensions
             }
         }
 
-        private static async Task<object?> ExecuteAsync(DbConnection connection, string sql, CancellationToken cancellationToken)
+        private static async Task<object?> ExecuteAsync(DbConnection connection, string sql, CancellationToken cancellationToken, int timeoutSeconds = 0)
         {
             await using var command = connection.CreateCommand();
             command.CommandText = sql;
-            command.CommandTimeout = 0;
+            command.CommandTimeout = timeoutSeconds;
             return await command.ExecuteScalarAsync(cancellationToken);
         }
     }
