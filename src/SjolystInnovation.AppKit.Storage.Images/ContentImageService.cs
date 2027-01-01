@@ -550,13 +550,17 @@ internal sealed class ContentImageService<TContext>(
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
             var rewrites = new List<Rewrite>();
+            var dropped = new HashSet<int>();
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
                 if (fresh is not null)
                     rewrites.Add(new Rewrite(row.Id, row.StoredPath, fresh));
                 else if (decoded && !result.Widths.Contains(row.Width))
+                {
                     db.Remove(row);
+                    dropped.Add(row.Width);
+                }
                 else
                     failed = true;
             }
@@ -564,7 +568,17 @@ internal sealed class ContentImageService<TContext>(
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
             if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, rewrites, generated) is { } stored)
-                return stored;
+            {
+                var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
+                var kept = stored.Where(s => !dropped.Contains(s.Width)).ToList();
+                var incomplete = only!.Any(w => !dropped.Contains(w) && kept.All(s => s.Width != w))
+                    || kept.Any(s => lostPaths.TryGetValue(s.Id, out var lost) && s.StoredPath == lost);
+                if (incomplete)
+                    backfill.RememberHealFailure(imageId);
+                else
+                    backfill.ForgetHealFailure(imageId);
+                return kept;
+            }
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);

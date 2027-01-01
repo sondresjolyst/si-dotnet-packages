@@ -347,4 +347,22 @@ public class ConcurrentBackfillTests
         Assert.Equal(Ids(rows), Ids(result));
         Assert.Equal([image.StoredPath], app.Files());
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_rewrite_that_meets_the_other_instances_renditions_with_a_width_still_lost_is_not_tried_again_for_a_while(bool postgres)
+    {
+        await using var pg = await DatabaseAsync(postgres);
+        await using var app = await TestApp.StartAsync(file: pg is null, postgres: pg?.ConnectionString, flaky: true);
+        var image = await UploadWithTwoLostRenditionsAsync(app);
+        app.Flaky.Refuse = "768.webp";
+        var backfill = new VariantBackfill(time: app.Time);
+        await using var other = app.Open();
+        await using var db = app.Open(new BeforeFirstSave(() => EnsureAsync(app, other, image, heal: true)));
+
+        var ours = await ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, backfill, app.Store, image.Id, image.StoredPath, CancellationToken.None, heal: true);
+
+        Assert.Equal((await RowsAsync(app)).Select(r => r.Id).Order(StringComparer.Ordinal), Ids(ours));
+        Assert.True(backfill.HealFailedRecently(image.Id));
+    }
 }
