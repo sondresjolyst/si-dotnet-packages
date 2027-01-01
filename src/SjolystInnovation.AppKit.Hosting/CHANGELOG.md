@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.3](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Hosting-v2.0.2...SjolystInnovation.AppKit.Hosting-v2.0.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **hosting:** poll for the migration lock so a waiting instance holds no snapshot ([#282](https://github.com/sondresjolyst/si-dotnet-packages/issues/282)) ([d4f8b4c](https://github.com/sondresjolyst/si-dotnet-packages/commit/d4f8b4c768d95a36d7bcc7f5540ee5c20ea00646))
+
 ## [2.0.2](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Hosting-v2.0.1...SjolystInnovation.AppKit.Hosting-v2.0.2) (2027-01-01)
 
 
