@@ -110,6 +110,7 @@ public sealed class DeadlockTwoInserts : DbCommandInterceptor, IDbTransactionInt
     private readonly Dictionary<DbContext, int> _inserts = [];
     private readonly int[] _arrived = new int[Steps];
     private readonly TaskCompletionSource[] _step = [.. Enumerable.Range(0, Steps).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+    private readonly TaskCompletionSource _deadlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _readAgain = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DbContext? _ended;
 
@@ -124,31 +125,35 @@ public sealed class DeadlockTwoInserts : DbCommandInterceptor, IDbTransactionInt
     public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
     {
         await LockstepAsync(command, eventData.Context!);
+        return result;
+    }
+
+    public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+    {
         if (eventData.Context == Volatile.Read(ref _ended) && command.CommandText.Contains("FROM \"ContentImageVariants\"", StringComparison.Ordinal))
             _readAgain.TrySetResult();
-        return result;
+        return ValueTask.FromResult(result);
     }
 
     public override Task CommandFailedAsync(DbCommand command, CommandErrorEventData eventData, CancellationToken cancellationToken = default)
     {
-        if (eventData.Exception is DbException { SqlState: "40P01" })
-            Interlocked.CompareExchange(ref _ended, eventData.Context, null);
+        if (eventData.Exception is DbException { SqlState: "40P01" } && Interlocked.CompareExchange(ref _ended, eventData.Context, null) is null)
+            _deadlocked.TrySetResult();
         return Task.CompletedTask;
     }
 
     public async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
     {
-        var ended = Volatile.Read(ref _ended);
-        if (ended is not null && ended != eventData.Context)
+        try
         {
-            try
-            {
+            // The ended save reports its deadlock only after this save can go on, so this commit waits for that first.
+            await _deadlocked.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            if (Volatile.Read(ref _ended) != eventData.Context)
                 await _readAgain.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken);
-            }
-            catch (TimeoutException)
-            {
-                // The ended save tried again instead of reading, and its insert waits for this commit.
-            }
+        }
+        catch (TimeoutException)
+        {
+            // The ended save tried again instead of reading, and its insert waits for this commit.
         }
         return result;
     }
