@@ -550,11 +550,12 @@ internal sealed class ContentImageService<TContext>(
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
             var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
+            var rewrites = new List<(ContentImageVariant Row, GeneratedVariant Fresh)>();
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
                 if (fresh is not null)
-                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                    rewrites.Add((row, fresh));
                 else if (decoded && !result.Widths.Contains(row.Width))
                     db.Remove(row);
                 else
@@ -565,6 +566,13 @@ internal sealed class ContentImageService<TContext>(
             db.Set<ContentImageVariant>().AddRange(rows);
             if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, lostPaths, generated) is { } stored)
                 return stored;
+            generated.RemoveAll(g => rows.Any(r => r.StoredPath == g.StoredPath));
+            foreach (var (row, fresh) in rewrites)
+            {
+                if (!await RewriteAsync(db, row, fresh))
+                    return await FindStoredAsync(db, store, imageId, generated);
+                generated.Remove(fresh);
+            }
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -592,8 +600,9 @@ internal sealed class ContentImageService<TContext>(
     /// When the save fails and renditions at every added width are stored by then, another instance wrote
     /// them at the same time, or a retry of this save found its own rows. The stored renditions are returned.
     /// A lost rendition that is still stored under its old path, in <paramref name="lostPaths"/> by row id,
-    /// takes the file written here for its width. The files written here that no stored row references are
-    /// deleted. Returns null when the save went through. Any other failure is thrown.
+    /// takes the file written here for its width while no other instance changed it. The files written here
+    /// that no stored row references are deleted. Returns null when the save went through. Any other failure
+    /// is thrown.
     /// </summary>
     private static async Task<List<ContentImageVariant>?> SaveOrFindStoredAsync(
         DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> added, List<ContentImageVariant> existing,
@@ -601,7 +610,7 @@ internal sealed class ContentImageService<TContext>(
     {
         try
         {
-            await db.SaveChangesAsync(CancellationToken.None);
+            await SaveRetryingDeadlocksAsync(db);
             return null;
         }
         catch (DbUpdateException) when (added.Count > 0)
@@ -610,33 +619,69 @@ internal sealed class ContentImageService<TContext>(
             var stored = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(CancellationToken.None);
             if (added.Any(a => stored.All(s => s.Width != a.Width)))
                 throw;
-            var healed = false;
             foreach (var row in stored)
             {
                 if (lostPaths.TryGetValue(row.Id, out var lost) && row.StoredPath == lost
-                    && generated.FirstOrDefault(g => g.Width == row.Width) is { } fresh)
-                {
-                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
-                    healed = true;
-                }
+                    && generated.FirstOrDefault(g => g.Width == row.Width) is { } fresh
+                    && await RewriteAsync(db, row, fresh))
+                    generated.Remove(fresh);
             }
-            if (healed)
-            {
-                try
-                {
-                    await db.SaveChangesAsync(CancellationToken.None);
-                }
-                catch
-                {
-                    Detach(db, stored, []);
-                    throw;
-                }
-            }
-            var kept = stored.Select(s => s.StoredPath).ToHashSet(StringComparer.Ordinal);
-            generated.RemoveAll(g => kept.Contains(g.StoredPath));
-            await DeleteAsync(store, generated);
-            return stored;
+            return await FindStoredAsync(db, store, imageId, generated);
         }
+    }
+
+    /// <summary>Returns the stored renditions and deletes the files written here that no stored row references.</summary>
+    private static async Task<List<ContentImageVariant>> FindStoredAsync(DbContext db, IAppKitFileStore store, string imageId, List<GeneratedVariant> generated)
+    {
+        var stored = await db.Set<ContentImageVariant>().AsNoTracking().Where(v => v.ContentImageId == imageId).ToListAsync(CancellationToken.None);
+        var kept = stored.Select(s => s.StoredPath).ToHashSet(StringComparer.Ordinal);
+        generated.RemoveAll(g => kept.Contains(g.StoredPath));
+        await DeleteAsync(store, generated);
+        return stored;
+    }
+
+    private static async Task SaveRetryingDeadlocksAsync(DbContext db)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await db.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxDeadlockAttempts && IsDeadlock(ex))
+            {
+                // Two instances that save renditions of one image at the same time insert their rows in
+                // different orders and can deadlock. The next attempt waits for the other's commit and then
+                // meets its rows.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Points a rendition whose file was gone at the file written here, unless another instance changed or
+    /// deleted the row since it was read. Returns whether the row took the file.
+    /// </summary>
+    private static async Task<bool> RewriteAsync(DbContext db, ContentImageVariant row, GeneratedVariant fresh)
+    {
+        if (!db.Database.IsRelational())
+        {
+            // Only one process can use a provider without SQL, so no other instance can have changed the row.
+            (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        }
+        var (id, lost) = (row.Id, row.StoredPath);
+        var updated = await db.Set<ContentImageVariant>()
+            .Where(v => v.Id == id && v.StoredPath == lost)
+            .ExecuteUpdateAsync(u => u.SetProperty(v => v.StoredPath, fresh.StoredPath).SetProperty(v => v.SizeBytes, fresh.SizeBytes), CancellationToken.None);
+        if (updated == 0)
+            return false;
+        var entry = db.Entry(row);
+        entry.CurrentValues.SetValues(new { fresh.StoredPath, fresh.SizeBytes });
+        entry.OriginalValues.SetValues(entry.CurrentValues);
+        entry.State = EntityState.Unchanged;
+        return true;
     }
 
     private static void Detach(DbContext db, IEnumerable<ContentImageVariant> rows, IEnumerable<ContentImageVariant> existing)
