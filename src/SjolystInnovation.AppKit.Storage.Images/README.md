@@ -93,7 +93,9 @@ protected override void Up(MigrationBuilder migrationBuilder)
 ```
 
 `RemoveDuplicateAppKitContentImageVariants` keeps the row with the lowest id for each image and width
-and deletes the others. The files of the deleted rows stay in the store.
+and deletes the others. The files of the deleted rows stay in the store. On PostgreSQL it locks
+`ContentImageVariants` against writes until the migration's transaction ends, so a replica that still
+runs on the old version waits instead of saving a duplicate before the index exists.
 
 Every option binds from the section you pass. To set them in code instead, pass a callback, as in
 `AddAppKitContentImages<ApplicationDbContext>(o => o.Quality = 75)`. Widths in configuration replace
@@ -171,9 +173,10 @@ After a first write the next request tries once more. After a rewrite of lost re
 waits five minutes. The package remembers the last 1024 such images.
 
 The per-image lock and both memories hold within one process. With more than one replica, two
-processes can write renditions for the same image at the same time. On PostgreSQL the unique index
-keeps the renditions that are saved first, and the other process deletes its new files and serves
-those.
+processes can write renditions for the same image at the same time. On PostgreSQL the renditions
+saved first are kept, and the other process deletes its new files and serves those. For a first write
+the unique index on image and width decides which process is first. For a rewrite of lost renditions,
+a row takes the new file only while it still points at the lost one.
 
 ## Images
 

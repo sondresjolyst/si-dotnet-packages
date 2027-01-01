@@ -3,13 +3,17 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql;
 using SjolystInnovation.AppKit.Tests;
 using Xunit;
 
 namespace SjolystInnovation.AppKit.Storage.Images.Tests;
 
-/// <summary>Holds each insert of rendition rows until <paramref name="count"/> of them are waiting, so the saves run at the same time.</summary>
-public sealed class InsertVariantsTogether(int count) : DbCommandInterceptor
+/// <summary>
+/// Holds each command that contains <paramref name="statement"/> until <paramref name="count"/> of them are
+/// waiting, so the writes of two replicas run at the same time.
+/// </summary>
+public sealed class StatementsTogether(string statement, int count) : DbCommandInterceptor
 {
     private int _waiting;
     private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -28,11 +32,11 @@ public sealed class InsertVariantsTogether(int count) : DbCommandInterceptor
 
     private async Task WaitAsync(DbCommand command)
     {
-        if (!command.CommandText.Contains("INSERT INTO \"ContentImageVariants\"", StringComparison.Ordinal))
+        if (!command.CommandText.Contains(statement, StringComparison.Ordinal))
             return;
         if (Interlocked.Increment(ref _waiting) == count)
             _all.TrySetResult();
-        await _all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await _all.Task.WaitAsync(TimeSpan.FromSeconds(30));
     }
 }
 
@@ -50,6 +54,28 @@ public sealed class DeadlockOnce : SaveChangesInterceptor
     }
 }
 
+/// <summary>A unique violation that another constraint than the renditions' own raises.</summary>
+public sealed class UniqueViolationException() : DbException("duplicate key value violates unique constraint")
+{
+    public override string SqlState => "23505";
+}
+
+/// <summary>Fails the next update of a rendition row once <see cref="Armed"/> is set.</summary>
+public sealed class FailRenditionUpdate : DbCommandInterceptor
+{
+    internal const string Update = "UPDATE \"ContentImageVariants\"";
+
+    public bool Armed { get; set; }
+
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        if (!Armed || !command.CommandText.Contains(Update, StringComparison.Ordinal))
+            return ValueTask.FromResult(result);
+        Armed = false;
+        throw new UniqueViolationException();
+    }
+}
+
 /// <summary>Renditions that two app replicas write for the same image.</summary>
 public class VariantRaceTests
 {
@@ -62,7 +88,7 @@ public class VariantRaceTests
         await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
         var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
         var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
-        var together = new InsertVariantsTogether(2);
+        var together = new StatementsTogether("INSERT INTO \"ContentImageVariants\"", 2);
         var options = new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(pg.ConnectionString).AddInterceptors(together).Options;
         await using var first = new TestDbContext(options);
         await using var second = new TestDbContext(options);
@@ -87,8 +113,7 @@ public class VariantRaceTests
         await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
         var first = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
         var second = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
-        var createIndex = await app.WithDbAsync(db => Task.FromResult(db.Database.GenerateCreateScript()
-            .Split(';').Select(s => s.Trim()).Single(s => s.StartsWith("CREATE UNIQUE INDEX", StringComparison.Ordinal) && s.Contains("ContentImageVariants", StringComparison.Ordinal))));
+        var createIndex = await CreateIndexSqlAsync(app);
         var dropIndex = "DROP INDEX \"" + createIndex.Split('"')[1] + "\"";
         await app.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(dropIndex));
 
@@ -108,12 +133,13 @@ public class VariantRaceTests
             return db.SaveChangesAsync();
         });
 
-        var migration = new MigrationBuilder("Npgsql.EntityFrameworkCore.PostgreSQL").RemoveDuplicateAppKitContentImageVariants();
         await app.WithDbAsync(async db =>
         {
-            foreach (var command in db.GetService<IMigrationsSqlGenerator>().Generate(migration.Operations, db.Model))
-                await db.Database.ExecuteSqlRawAsync(command.CommandText);
-            return await db.Database.ExecuteSqlRawAsync(createIndex);
+            await using var migration = await db.Database.BeginTransactionAsync();
+            await RemoveDuplicatesAsync(db);
+            await db.Database.ExecuteSqlRawAsync(createIndex);
+            await migration.CommitAsync();
+            return 0;
         });
 
         var kept = await app.WithDbAsync(db => db.Set<ContentImageVariant>().OrderBy(v => v.Id).Select(v => v.Id).ToListAsync());
@@ -138,5 +164,110 @@ public class VariantRaceTests
         Assert.NotEmpty(result);
         var rows = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).Select(v => v.StoredPath).ToListAsync());
         Assert.Equal(result.Select(r => r.StoredPath).Order(), rows.Order());
+    }
+
+    private static async Task RemoveDuplicatesAsync(TestDbContext db)
+    {
+        var migration = new MigrationBuilder(db.Database.ProviderName).RemoveDuplicateAppKitContentImageVariants();
+        foreach (var command in db.GetService<IMigrationsSqlGenerator>().Generate(migration.Operations, db.Model))
+            await db.Database.ExecuteSqlRawAsync(command.CommandText);
+    }
+
+    private static Task<string> CreateIndexSqlAsync(TestApp app) =>
+        app.WithDbAsync(db => Task.FromResult(db.Database.GenerateCreateScript()
+            .Split(';').Select(s => s.Trim()).Single(s => s.StartsWith("CREATE UNIQUE INDEX", StringComparison.Ordinal) && s.Contains("ContentImageVariants", StringComparison.Ordinal))));
+
+    /// <summary>Waits until a session in the test database waits for a lock. Fails when <paramref name="waiter"/> ends first.</summary>
+    private static async Task WaitForLockAsync(PostgresDb pg, Task waiter)
+    {
+        await using var connection = new NpgsqlConnection(pg.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')", connection);
+        var deadline = DateTime.UtcNow + Timeout;
+        while (!(bool)(await command.ExecuteScalarAsync())!)
+        {
+            Assert.False(waiter.IsCompleted, "The save finished without waiting for the lock.");
+            Assert.True(DateTime.UtcNow < deadline, "No session waited for the lock in time.");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task A_replica_that_saves_a_duplicate_while_the_migration_runs_waits_and_then_fails()
+    {
+        await using var pg = await PostgresDb.CreateAsync();
+        await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var createIndex = await CreateIndexSqlAsync(app);
+        var dropIndex = "DROP INDEX \"" + createIndex.Split('"')[1] + "\"";
+        await app.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(dropIndex));
+        await app.WithDbAsync(db =>
+        {
+            db.Add(new ContentImageVariant { ContentImageId = imageId, Width = 384, StoredPath = "kept.webp" });
+            return db.SaveChangesAsync();
+        });
+        var options = new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(pg.ConnectionString).Options;
+        await using var migrating = new TestDbContext(options);
+        await using var replica = new TestDbContext(options);
+
+        await using var migration = await migrating.Database.BeginTransactionAsync();
+        await RemoveDuplicatesAsync(migrating);
+        replica.Add(new ContentImageVariant { ContentImageId = imageId, Width = 384, StoredPath = "duplicate.webp" });
+        var save = replica.SaveChangesAsync();
+        await WaitForLockAsync(pg, save);
+        await migrating.Database.ExecuteSqlRawAsync(createIndex);
+        await migration.CommitAsync();
+
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => save.WaitAsync(Timeout));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, Assert.IsType<PostgresException>(error.InnerException).SqlState);
+        Assert.Equal(["kept.webp"], await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync()));
+    }
+
+    [Fact]
+    public async Task Two_replicas_rewriting_the_same_lost_rendition_leave_no_file_without_a_row()
+    {
+        await using var pg = await PostgresDb.CreateAsync();
+        await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None));
+        var before = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync());
+        await app.Store.DeleteAsync(before[0].StoredPath);
+        var together = new StatementsTogether(FailRenditionUpdate.Update, 2);
+        var options = new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(pg.ConnectionString).AddInterceptors(together).Options;
+        await using var first = new TestDbContext(options);
+        await using var second = new TestDbContext(options);
+
+        var results = await Task.WhenAll(new[] { first, second }.Select(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(
+            db, app.Processor, new VariantBackfill(), app.Store, imageId, storedPath, CancellationToken.None, heal: true))).WaitAsync(Timeout);
+
+        var rows = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync());
+        Assert.Equal(before.Count, rows.Count);
+        Assert.NotEqual(before[0].StoredPath, rows.Single(r => r.Id == before[0].Id).StoredPath);
+        foreach (var result in results)
+            Assert.Equal(rows.Select(r => r.StoredPath).Order(), result.Select(r => r.StoredPath).Order());
+        Assert.Equal(rows.Select(r => r.StoredPath).Append(storedPath).Order(), app.Files().Order());
+    }
+
+    [Fact]
+    public async Task A_unique_violation_that_no_other_replica_caused_counts_as_a_failed_rewrite()
+    {
+        var fail = new FailRenditionUpdate();
+        await using var app = await TestApp.StartAsync(interceptor: fail);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None));
+        var lost = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.StoredPath).FirstAsync());
+        await app.Store.DeleteAsync(lost);
+        fail.Armed = true;
+
+        var result = await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(
+            db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None, heal: true));
+
+        Assert.False(fail.Armed);
+        Assert.Empty(result);
+        Assert.True(app.Backfill.HealFailedRecently(imageId));
+        Assert.Contains(lost, await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync()));
     }
 }

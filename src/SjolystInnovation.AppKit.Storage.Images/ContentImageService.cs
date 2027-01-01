@@ -490,12 +490,15 @@ internal sealed class ContentImageService<TContext>(
             return [];
         using var _ = await backfill.LockAsync(imageId, cancellationToken);
         var generated = new List<GeneratedVariant>();
+        List<int> written = [];
+        HashSet<string> read = [];
         var rows = new List<ContentImageVariant>();
         List<ContentImageVariant> existing = [];
         var decoding = false;
         try
         {
             existing = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(cancellationToken);
+            read = [.. existing.Select(r => r.StoredPath)];
             // A request that waited for the lock does not try again what the request before it just failed.
             if (backfill.HasFailed(imageId) || (heal && backfill.HealFailedRecently(imageId)))
                 return existing;
@@ -527,6 +530,7 @@ internal sealed class ContentImageService<TContext>(
                 result = await processor.GenerateInSlotAsync(plan, work.Token, only);
             }
             generated.AddRange(result.Variants);
+            written = [.. generated.Select(g => g.Width)];
             if (existing.Count == 0)
             {
                 if (generated.Count == 0)
@@ -552,11 +556,12 @@ internal sealed class ContentImageService<TContext>(
             // make for this original is dropped. One that was not written stays, and the rewrite counts as failed.
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
+            var rewrites = new List<(ContentImageVariant Row, GeneratedVariant Fresh)>();
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
                 if (fresh is not null)
-                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                    rewrites.Add((row, fresh));
                 else if (decoded && !result.Widths.Contains(row.Width))
                     db.Remove(row);
                 else
@@ -566,6 +571,12 @@ internal sealed class ContentImageService<TContext>(
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
             await SaveVariantsAsync(db);
+            generated.RemoveAll(g => rows.Any(r => r.StoredPath == g.StoredPath));
+            foreach (var (row, fresh) in rewrites)
+            {
+                await RewriteAsync(db, row, fresh);
+                generated.Remove(fresh);
+            }
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -585,13 +596,35 @@ internal sealed class ContentImageService<TContext>(
             // A request that went away before its decode started tried nothing, so nothing is remembered.
             if (!decoding && cancellationToken.IsCancellationRequested)
                 throw;
-            // Another process saved renditions of the same width first, so those serve instead.
-            if (HasSqlState(ex, UniqueViolation))
-                return await SavedVariantsAsync(db, imageId);
+            if (ex is DbUpdateConcurrencyException || HasSqlState(ex, UniqueViolation))
+            {
+                // Another process saved renditions of these widths first, so those serve instead.
+                var saved = await SavedVariantsAsync(db, imageId);
+                if (saved.Count > 0 && written.All(w => saved.Any(s => s.Width == w && !read.Contains(s.StoredPath))))
+                    return saved;
+            }
             if (heal && decoding)
                 backfill.RememberHealFailure(imageId);
             return [];
         }
+    }
+
+    /// <summary>
+    /// Points a rendition whose file was gone at its new file, unless another process changed or deleted the
+    /// row since it was read. Then this process has lost, and it throws <see cref="DbUpdateConcurrencyException"/>.
+    /// </summary>
+    private static async Task RewriteAsync(DbContext db, ContentImageVariant row, GeneratedVariant fresh)
+    {
+        var (id, lost) = (row.Id, row.StoredPath);
+        var updated = await db.Set<ContentImageVariant>()
+            .Where(v => v.Id == id && v.StoredPath == lost)
+            .ExecuteUpdateAsync(u => u.SetProperty(v => v.StoredPath, fresh.StoredPath).SetProperty(v => v.SizeBytes, fresh.SizeBytes), CancellationToken.None);
+        if (updated == 0)
+            throw new DbUpdateConcurrencyException($"Another process changed rendition {id} first.");
+        var entry = db.Entry(row);
+        entry.CurrentValues.SetValues(new { fresh.StoredPath, fresh.SizeBytes });
+        entry.OriginalValues.SetValues(entry.CurrentValues);
+        entry.State = EntityState.Unchanged;
     }
 
     private static async Task SaveVariantsAsync(DbContext db)

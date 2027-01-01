@@ -107,13 +107,17 @@ public static class ContentImagesMigrationBuilderExtensions
     /// <summary>
     /// Deletes every rendition row that shares its image and width with a row of a lower id, so one row per
     /// image and width is left and the unique index on them can be created. Call it before the index is
-    /// created. The files of the deleted rows stay in the store.
+    /// created. The files of the deleted rows stay in the store. On PostgreSQL it first locks the table
+    /// against writes until the migration's transaction ends, so a replica that still runs cannot save a
+    /// duplicate before the index exists.
     /// </summary>
     /// <param name="migrationBuilder">The migration builder of the migration that adds the unique index.</param>
     /// <returns>The migration builder.</returns>
     public static MigrationBuilder RemoveDuplicateAppKitContentImageVariants(this MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
+        if (migrationBuilder.ActiveProvider == "Npgsql.EntityFrameworkCore.PostgreSQL")
+            migrationBuilder.Sql("""LOCK TABLE "ContentImageVariants" IN SHARE ROW EXCLUSIVE MODE;""");
         migrationBuilder.Sql(RemoveDuplicateVariantsSql);
         return migrationBuilder;
     }
