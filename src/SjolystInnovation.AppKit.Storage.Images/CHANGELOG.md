@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.1.0...SjolystInnovation.AppKit.Storage.Images-v3.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **storage-images:** make renditions unique per image and width, apps add a migration ([#264](https://github.com/sondresjolyst/si-dotnet-packages/issues/264))
+
+### Bug Fixes
+
+* **storage-images:** make renditions unique per image and width, apps add a migration ([#264](https://github.com/sondresjolyst/si-dotnet-packages/issues/264)) ([22c246c](https://github.com/sondresjolyst/si-dotnet-packages/commit/22c246c821476e8ec61c372ebd44c276961f4052)), closes [#263](https://github.com/sondresjolyst/si-dotnet-packages/issues/263)
+
 ## [2.1.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.0.4...SjolystInnovation.AppKit.Storage.Images-v2.1.0) (2026-12-29)
 
 
