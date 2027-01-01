@@ -36,8 +36,22 @@ public sealed class InsertVariantsTogether(int count) : DbCommandInterceptor
     }
 }
 
-/// <summary>Renditions that two app replicas write for the same image, on PostgreSQL.</summary>
-public class PostgresVariantTests
+/// <summary>Fails the next save once <see cref="Armed"/> is set, as PostgreSQL does to break a deadlock.</summary>
+public sealed class DeadlockOnce : SaveChangesInterceptor
+{
+    public bool Armed { get; set; }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        if (!Armed)
+            return ValueTask.FromResult(result);
+        Armed = false;
+        throw new DbUpdateException("deadlock detected", new DeadlockException());
+    }
+}
+
+/// <summary>Renditions that two app replicas write for the same image.</summary>
+public class VariantRaceTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
@@ -106,5 +120,23 @@ public class PostgresVariantTests
         Assert.Equal(
             ["90000000000000000000000000000000", "a0000000000000000000000000000000", "e0000000000000000000000000000000", "f0000000000000000000000000000000"],
             kept);
+    }
+
+    [Fact]
+    public async Task A_rendition_save_that_deadlocks_is_tried_again()
+    {
+        var deadlock = new DeadlockOnce();
+        await using var app = await TestApp.StartAsync(interceptor: deadlock);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
+        deadlock.Armed = true;
+
+        var result = await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(
+            db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None));
+
+        Assert.False(deadlock.Armed);
+        Assert.NotEmpty(result);
+        var rows = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).Select(v => v.StoredPath).ToListAsync());
+        Assert.Equal(result.Select(r => r.StoredPath).Order(), rows.Order());
     }
 }
