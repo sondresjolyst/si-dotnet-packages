@@ -265,7 +265,8 @@ is pending, it only writes a debug message.
 
 On PostgreSQL, instances that start together migrate one at a time. The helper holds the session
 advisory lock `0x4150_504B_4954_0301` on a connection of its own while it migrates, so do not use that
-key in your app. A session lock needs a direct connection or session pooling. PgBouncer in
+key in your app. The wait has no deadline, so one instance that holds the lock and never finishes makes
+every other instance wait. A session lock needs a direct connection or session pooling. PgBouncer in
 transaction pooling mode does not keep it.
 
 To turn it off, for example when a separate job runs the migrations, set `Database:AutoMigrate` to

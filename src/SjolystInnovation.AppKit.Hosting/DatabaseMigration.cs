@@ -105,6 +105,7 @@ public static partial class DatabaseMigrationExtensions
     /// instances that start together migrate one at a time. The history table lock that Npgsql takes for
     /// EF Core ends with each migration's transaction, see https://github.com/npgsql/efcore.pg/issues/4162.
     /// </summary>
+    // This lock can go once Npgsql holds a session lock for migrations (npgsql/efcore.pg#4163) or EF Core reads the history again under its lock (dotnet/efcore#39868).
     internal sealed class MigrationLock : IAsyncDisposable
     {
         private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
@@ -121,23 +122,23 @@ public static partial class DatabaseMigrationExtensions
             _logger = logger;
         }
 
-        /// <summary>Waits for the lock as long as it takes. Returns null on any other provider.</summary>
+        /// <summary>
+        /// Waits for the lock with no deadline. Returns null on any other provider. Throws if the Npgsql
+        /// connection cannot be cloned, so the migrations never run without the lock.
+        /// </summary>
         internal static async Task<MigrationLock?> AcquireAsync(DatabaseFacade database, ILogger logger, CancellationToken cancellationToken)
         {
             if (database.ProviderName != NpgsqlProvider)
                 return null;
 
             // A clone keeps the password and callbacks of a data source, which the connection string can lack.
-            if (database.GetDbConnection() is not ICloneable cloneable)
-            {
-                Log.NoLock(logger);
-                return null;
-            }
-            var connection = (DbConnection)cloneable.Clone();
+            var connection = (DbConnection)((ICloneable)database.GetDbConnection()).Clone();
             try
             {
                 await connection.OpenAsync(cancellationToken);
+                Log.WaitingForLock(logger);
                 await ExecuteAsync(connection, $"SELECT pg_advisory_lock({Key})", cancellationToken);
+                Log.LockTaken(logger);
                 return new MigrationLock(connection, logger);
             }
             catch
@@ -151,11 +152,12 @@ public static partial class DatabaseMigrationExtensions
         {
             try
             {
-                await ExecuteAsync(_connection, $"SELECT pg_advisory_unlock({Key})", CancellationToken.None);
+                if (await ExecuteAsync(_connection, $"SELECT pg_advisory_unlock({Key})", CancellationToken.None) is not true)
+                    Log.LockNotHeld(_logger);
             }
-            catch (DbException ex)
+            catch (Exception ex)
             {
-                // A broken session has already lost the lock on the server.
+                // A failed release must not replace the exception of a failed migration.
                 Log.UnlockFailed(_logger, ex);
             }
             finally
@@ -164,12 +166,12 @@ public static partial class DatabaseMigrationExtensions
             }
         }
 
-        private static async Task ExecuteAsync(DbConnection connection, string sql, CancellationToken cancellationToken)
+        private static async Task<object?> ExecuteAsync(DbConnection connection, string sql, CancellationToken cancellationToken)
         {
             await using var command = connection.CreateCommand();
             command.CommandText = sql;
             command.CommandTimeout = 0;
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            return await command.ExecuteScalarAsync(cancellationToken);
         }
     }
 
@@ -222,10 +224,16 @@ public static partial class DatabaseMigrationExtensions
         [LoggerMessage(Level = LogLevel.Warning, Message = "Database unreachable. Retry {Attempt} of {Retries} in {Delay}.")]
         public static partial void Retrying(ILogger logger, Exception exception, int attempt, int retries, TimeSpan delay);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Migrating without a lock, because the connection cannot be cloned.")]
-        public static partial void NoLock(ILogger logger);
+        [LoggerMessage(Level = LogLevel.Information, Message = "Waiting for the migration lock.")]
+        public static partial void WaitingForLock(ILogger logger);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Could not release the migration lock. It ends with the connection.")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "Took the migration lock.")]
+        public static partial void LockTaken(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The migration lock was not held when it was released.")]
+        public static partial void LockNotHeld(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Could not release the migration lock. Other instances wait until its session ends.")]
         public static partial void UnlockFailed(ILogger logger, Exception exception);
     }
 }
