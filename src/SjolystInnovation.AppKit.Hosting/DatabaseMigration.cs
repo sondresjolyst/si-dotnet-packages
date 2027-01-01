@@ -113,6 +113,8 @@ public static partial class DatabaseMigrationExtensions
         // Next to the AppKit seed lock keys 0x4150_504B_4954_01xx (Auth) and 0x4150_504B_4954_02xx (SiteSettings).
         internal const long Key = 0x4150_504B_4954_0301;
 
+        private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+
         private readonly DbConnection _connection;
         private readonly ILogger _logger;
 
@@ -137,7 +139,10 @@ public static partial class DatabaseMigrationExtensions
             {
                 await connection.OpenAsync(cancellationToken);
                 Log.WaitingForLock(logger);
-                await ExecuteAsync(connection, $"SELECT pg_advisory_lock({Key})", cancellationToken);
+                // Polling holds no snapshot between tries. A CREATE INDEX CONCURRENTLY of the instance that holds
+                // the lock waits for every older snapshot, so it would wait for a blocking pg_advisory_lock forever.
+                while (await ExecuteAsync(connection, $"SELECT pg_try_advisory_lock({Key})", cancellationToken) is not true)
+                    await Task.Delay(PollInterval, cancellationToken);
                 Log.LockTaken(logger);
                 return new MigrationLock(connection, logger);
             }
