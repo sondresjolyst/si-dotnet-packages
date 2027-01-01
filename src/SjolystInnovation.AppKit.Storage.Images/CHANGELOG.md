@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v3.0.0...SjolystInnovation.AppKit.Storage.Images-v3.0.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **storage-images:** rewrite a lost rendition only while its row still points at the lost file ([#272](https://github.com/sondresjolyst/si-dotnet-packages/issues/272)) ([ee9c6bd](https://github.com/sondresjolyst/si-dotnet-packages/commit/ee9c6bd042864e53d21a3dcf8973f3e17ebe7eb1)), closes [#265](https://github.com/sondresjolyst/si-dotnet-packages/issues/265)
+
 ## [3.0.0](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Storage.Images-v2.1.0...SjolystInnovation.AppKit.Storage.Images-v3.0.0) (2027-01-01)
 
 
