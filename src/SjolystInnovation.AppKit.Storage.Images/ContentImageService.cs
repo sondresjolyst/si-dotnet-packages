@@ -213,6 +213,7 @@ internal sealed class ContentImageService<TContext>(
 {
     private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
     private const string DeadlockDetected = "40P01";
+    private const string UniqueViolation = "23505";
     private const int MaxDeadlockAttempts = 3;
 
     private static readonly MethodInfo ReferencedMethod =
@@ -416,11 +417,14 @@ internal sealed class ContentImageService<TContext>(
     }
 
     /// <summary>Whether PostgreSQL ended the statement to break a deadlock, anywhere in the exception chain.</summary>
-    private static bool IsDeadlock(Exception exception)
+    private static bool IsDeadlock(Exception exception) => HasSqlState(exception, DeadlockDetected);
+
+    /// <summary>Whether a database error with the SQLSTATE <paramref name="state"/> is anywhere in the exception chain.</summary>
+    private static bool HasSqlState(Exception exception, string state)
     {
         for (var e = exception; e is not null; e = e.InnerException)
         {
-            if (e is DbException { SqlState: DeadlockDetected })
+            if (e is DbException db && db.SqlState == state)
                 return true;
         }
         return false;
@@ -570,7 +574,7 @@ internal sealed class ContentImageService<TContext>(
             return [.. existing.Where(r => db.Entry(r).State != EntityState.Detached), .. rows];
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
-        catch (Exception)
+        catch (Exception ex)
 #pragma warning restore CA1031
         {
             // No row records these renditions, so their files go too.
@@ -581,8 +585,25 @@ internal sealed class ContentImageService<TContext>(
             // A request that went away before its decode started tried nothing, so nothing is remembered.
             if (!decoding && cancellationToken.IsCancellationRequested)
                 throw;
+            // Another process saved renditions of the same width first, so those serve instead.
+            if (HasSqlState(ex, UniqueViolation))
+                return await SavedVariantsAsync(db, imageId);
             if (heal && decoding)
                 backfill.RememberHealFailure(imageId);
+            return [];
+        }
+    }
+
+    private static async Task<List<ContentImageVariant>> SavedVariantsAsync(DbContext db, string imageId)
+    {
+        try
+        {
+            return await db.Set<ContentImageVariant>().AsNoTracking().Where(v => v.ContentImageId == imageId).ToListAsync(CancellationToken.None);
+        }
+#pragma warning disable CA1031 // The original still serves.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
             return [];
         }
     }

@@ -78,9 +78,22 @@ public class RecipeImage
 | `AddAppKitContentImages<TContext>` on `IServiceCollection` | Registers `IContentImageService` and the image store, with options from a configuration section or a callback. |
 | `MapAppKitContentImages<TContext>` | Maps the image endpoints. |
 
-The mapping keeps the columns, lengths, index, and cascading foreign key of the existing
-`ContentImages` schema, so a new migration for an app that already has `Width` and `Height` on
-`ContentImages` is empty. Your app keeps its own migrations.
+The mapping keeps the columns, lengths, and cascading foreign key of the existing `ContentImages`
+schema, and adds a unique index on `ContentImageId` and `Width` of `ContentImageVariants`. Your app
+keeps its own migrations. The migration that adds the unique index must first remove duplicate
+renditions, which a table without the index can hold:
+
+```csharp
+protected override void Up(MigrationBuilder migrationBuilder)
+{
+    migrationBuilder.RemoveDuplicateAppKitContentImageVariants();
+
+    // The DropIndex and CreateIndex calls that dotnet ef generated follow here.
+}
+```
+
+`RemoveDuplicateAppKitContentImageVariants` keeps the row with the lowest id for each image and width
+and deletes the others. The files of the deleted rows stay in the store.
 
 Every option binds from the section you pass. To set them in code instead, pass a callback, as in
 `AddAppKitContentImages<ApplicationDbContext>(o => o.Quality = 75)`. Widths in configuration replace
@@ -158,8 +171,9 @@ After a first write the next request tries once more. After a rewrite of lost re
 waits five minutes. The package remembers the last 1024 such images.
 
 The per-image lock and both memories hold within one process. With more than one replica, two
-processes can write renditions for the same image at the same time. See
-[issue 235](https://github.com/sondresjolyst/si-dotnet-packages/issues/235).
+processes can write renditions for the same image at the same time. On PostgreSQL the unique index
+keeps the renditions that are saved first, and the other process deletes its new files and serves
+those.
 
 ## Images
 

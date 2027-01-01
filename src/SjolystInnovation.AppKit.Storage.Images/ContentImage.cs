@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace SjolystInnovation.AppKit.Storage.Images;
 
@@ -63,8 +64,10 @@ public static class ContentImagesModelBuilderExtensions
 {
     /// <summary>
     /// Maps <see cref="ContentImage"/> to the <c>ContentImages</c> table and <see cref="ContentImageVariant"/>
-    /// to <c>ContentImageVariants</c>, with the same columns, lengths, index, and cascading foreign key
-    /// the apps already have. Your app keeps its own migrations.
+    /// to <c>ContentImageVariants</c>, with a cascading foreign key and a unique index on the image and width
+    /// of a rendition. Your app keeps its own migrations. Call
+    /// <see cref="ContentImagesMigrationBuilderExtensions.RemoveDuplicateAppKitContentImageVariants"/> in the
+    /// migration that adds the unique index, before the index is created.
     /// </summary>
     /// <param name="modelBuilder">The model builder of your app's <c>DbContext</c>.</param>
     /// <returns>The model builder.</returns>
@@ -88,6 +91,7 @@ public static class ContentImagesModelBuilderExtensions
             e.Property(v => v.Id).HasMaxLength(32);
             e.Property(v => v.ContentImageId).IsRequired().HasMaxLength(32);
             e.Property(v => v.StoredPath).IsRequired().HasMaxLength(400);
+            e.HasIndex(v => new { v.ContentImageId, v.Width }).IsUnique();
             e.HasOne(v => v.ContentImage)
                 .WithMany(i => i.Variants)
                 .HasForeignKey(v => v.ContentImageId)
@@ -95,4 +99,31 @@ public static class ContentImagesModelBuilderExtensions
         });
         return modelBuilder;
     }
+}
+
+/// <summary>Prepares existing content image tables for the migrations that <see cref="ContentImagesModelBuilderExtensions.AddAppKitContentImages"/> leads to.</summary>
+public static class ContentImagesMigrationBuilderExtensions
+{
+    /// <summary>
+    /// Deletes every rendition row that shares its image and width with a row of a lower id, so one row per
+    /// image and width is left and the unique index on them can be created. Call it before the index is
+    /// created. The files of the deleted rows stay in the store.
+    /// </summary>
+    /// <param name="migrationBuilder">The migration builder of the migration that adds the unique index.</param>
+    /// <returns>The migration builder.</returns>
+    public static MigrationBuilder RemoveDuplicateAppKitContentImageVariants(this MigrationBuilder migrationBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(migrationBuilder);
+        migrationBuilder.Sql(RemoveDuplicateVariantsSql);
+        return migrationBuilder;
+    }
+
+    internal const string RemoveDuplicateVariantsSql = """
+        DELETE FROM "ContentImageVariants"
+        WHERE EXISTS (
+            SELECT 1 FROM "ContentImageVariants" AS "Kept"
+            WHERE "Kept"."ContentImageId" = "ContentImageVariants"."ContentImageId"
+                AND "Kept"."Width" = "ContentImageVariants"."Width"
+                AND "Kept"."Id" < "ContentImageVariants"."Id");
+        """;
 }
