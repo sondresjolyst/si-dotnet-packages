@@ -477,7 +477,8 @@ internal sealed class ContentImageService<TContext>(
     /// the room is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
     /// request goes away, and it stops when the app stops. The rows are saved without a token, so a save that
     /// went through is never undone by deleting its files. When another instance of the app saved renditions
-    /// at the same widths first, its rows are returned and the files written here are deleted.
+    /// at the same widths first, its rows are returned, and the files written here that no row references
+    /// are deleted.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
         DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
