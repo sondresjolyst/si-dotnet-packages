@@ -538,7 +538,7 @@ internal sealed class ContentImageService<TContext>(
                 }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await SaveVariantsAsync(db);
                 return rows;
             }
 
@@ -565,7 +565,7 @@ internal sealed class ContentImageService<TContext>(
             // A width the plan makes that had no row gets one.
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
-            await db.SaveChangesAsync(CancellationToken.None);
+            await SaveVariantsAsync(db);
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -591,6 +591,23 @@ internal sealed class ContentImageService<TContext>(
             if (heal && decoding)
                 backfill.RememberHealFailure(imageId);
             return [];
+        }
+    }
+
+    private static async Task SaveVariantsAsync(DbContext db)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await db.SaveChangesAsync(CancellationToken.None);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxDeadlockAttempts && IsDeadlock(ex))
+            {
+                // Two processes that save renditions of one image at the same time insert their rows in
+                // different orders and can deadlock. The next attempt meets the other's rows as a unique violation.
+            }
         }
     }
 
