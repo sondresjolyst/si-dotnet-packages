@@ -50,7 +50,7 @@ public class PostgresOrphanCleanupTests
         new(new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(pg.ConnectionString).Options);
 
     /// <summary>Waits until a session in the test database waits for a row lock. Fails when <paramref name="waiter"/> ends first or time runs out.</summary>
-    private static async Task WaitForLockAsync(PostgresDb pg, Task waiter)
+    internal static async Task WaitForLockAsync(PostgresDb pg, Task waiter)
     {
         await using var connection = new NpgsqlConnection(pg.ConnectionString);
         await connection.OpenAsync();
