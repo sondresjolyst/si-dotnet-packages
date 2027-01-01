@@ -89,7 +89,7 @@ On PostgreSQL, put this at the start of `Up`, before the index changes:
 
 ```csharp
 migrationBuilder.Sql("""
-    LOCK TABLE "ContentImageVariants" IN SHARE ROW EXCLUSIVE MODE;
+    LOCK TABLE "ContentImageVariants" IN ACCESS EXCLUSIVE MODE;
     DELETE FROM "ContentImageVariants" a
     USING "ContentImageVariants" b
     WHERE a."ContentImageId" = b."ContentImageId" AND a."Width" = b."Width" AND a."Id" > b."Id";
