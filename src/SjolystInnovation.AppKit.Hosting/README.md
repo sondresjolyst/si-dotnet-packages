@@ -263,6 +263,11 @@ await app.Services.MigrateAppKitDatabaseAsync<ApplicationDbContext>(app.Configur
 The helper logs `Applying {Count} pending migration(s): {Migrations}` before it migrates. If nothing
 is pending, it only writes a debug message.
 
+On PostgreSQL, instances that start together migrate one at a time. The helper holds the session
+advisory lock `0x4150_504B_4954_0301` on a connection of its own while it migrates, so do not use that
+key in your app. A session lock needs a direct connection or session pooling. PgBouncer in
+transaction pooling mode does not keep it.
+
 To turn it off, for example when a separate job runs the migrations, set `Database:AutoMigrate` to
 `false`. The helper then logs that it skipped and returns. The setting defaults to `true`.
 
