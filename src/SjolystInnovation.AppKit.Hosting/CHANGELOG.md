@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Hosting-v2.0.1...SjolystInnovation.AppKit.Hosting-v2.0.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **hosting:** migrate under a PostgreSQL advisory lock ([#268](https://github.com/sondresjolyst/si-dotnet-packages/issues/268)) ([4484ca7](https://github.com/sondresjolyst/si-dotnet-packages/commit/4484ca70a0db04e4d7560548670a34e01532ebe2))
+
 ## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.Hosting-v2.0.0...SjolystInnovation.AppKit.Hosting-v2.0.1) (2026-12-12)
 
 
