@@ -170,9 +170,9 @@ public class ContentImageServiceTests
         AssertColumn(variant, "SizeBytes", maxLength: null, nullable: false);
         Assert.Equal(5, variant.GetProperties().Count());
         var index = Assert.Single(variant.GetIndexes());
-        Assert.Equal(["ContentImageId"], index.Properties.Select(p => p.Name));
-        Assert.False(index.IsUnique);
-        Assert.Equal("IX_ContentImageVariants_ContentImageId", index.GetDatabaseName());
+        Assert.Equal(["ContentImageId", "Width"], index.Properties.Select(p => p.Name));
+        Assert.True(index.IsUnique);
+        Assert.Equal("IX_ContentImageVariants_ContentImageId_Width", index.GetDatabaseName());
         var foreignKey = Assert.Single(variant.GetForeignKeys());
         Assert.Equal(DeleteBehavior.Cascade, foreignKey.DeleteBehavior);
         Assert.True(foreignKey.IsRequired);

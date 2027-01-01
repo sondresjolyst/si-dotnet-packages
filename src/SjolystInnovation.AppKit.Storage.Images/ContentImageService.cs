@@ -476,7 +476,9 @@ internal sealed class ContentImageService<TContext>(
     /// The waits for the image's lock and for room to decode follow <paramref name="cancellationToken"/>. Once
     /// the room is held, the decode finishes within <see cref="VariantBackfill.WriteTimeout"/> even when the
     /// request goes away, and it stops when the app stops. The rows are saved without a token, so a save that
-    /// went through is never undone by deleting its files.
+    /// went through is never undone by deleting its files. When another instance of the app saved renditions
+    /// at the same widths first, its rows are returned, and the files written here that no row references
+    /// are deleted.
     /// </summary>
     internal static async Task<List<ContentImageVariant>> EnsureVariantsAsync(
         DbContext db, ImageProcessor processor, VariantBackfill backfill, IAppKitFileStore store, string imageId, string storedPath, CancellationToken cancellationToken,
@@ -534,8 +536,7 @@ internal sealed class ContentImageService<TContext>(
                 }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                await db.SaveChangesAsync(CancellationToken.None);
-                return rows;
+                return await SaveOrFindStoredAsync(db, store, imageId, rows, existing, new Dictionary<string, string>(), generated) ?? rows;
             }
 
             if (result.Undecodable)
@@ -548,6 +549,7 @@ internal sealed class ContentImageService<TContext>(
             // make for this original is dropped. One that was not written stays, and the rewrite counts as failed.
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
+            var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
@@ -561,7 +563,8 @@ internal sealed class ContentImageService<TContext>(
             // A width the plan makes that had no row gets one.
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
-            await db.SaveChangesAsync(CancellationToken.None);
+            if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, lostPaths, generated) is { } stored)
+                return stored;
             generated.Clear();
             if (failed)
                 backfill.RememberHealFailure(imageId);
@@ -574,10 +577,8 @@ internal sealed class ContentImageService<TContext>(
 #pragma warning restore CA1031
         {
             // No row records these renditions, so their files go too.
-            foreach (var row in rows.Concat(existing))
-                db.Entry(row).State = EntityState.Detached;
-            foreach (var variant in generated)
-                await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
+            Detach(db, rows, existing);
+            await DeleteAsync(store, generated);
             // A request that went away before its decode started tried nothing, so nothing is remembered.
             if (!decoding && cancellationToken.IsCancellationRequested)
                 throw;
@@ -585,6 +586,70 @@ internal sealed class ContentImageService<TContext>(
                 backfill.RememberHealFailure(imageId);
             return [];
         }
+    }
+
+    /// <summary>
+    /// When the save fails and renditions at every added width are stored by then, another instance wrote
+    /// them at the same time, or a retry of this save found its own rows. The stored renditions are returned.
+    /// A lost rendition that is still stored under its old path, in <paramref name="lostPaths"/> by row id,
+    /// takes the file written here for its width. The files written here that no stored row references are
+    /// deleted. Returns null when the save went through. Any other failure is thrown.
+    /// </summary>
+    private static async Task<List<ContentImageVariant>?> SaveOrFindStoredAsync(
+        DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> added, List<ContentImageVariant> existing,
+        Dictionary<string, string> lostPaths, List<GeneratedVariant> generated)
+    {
+        try
+        {
+            await db.SaveChangesAsync(CancellationToken.None);
+            return null;
+        }
+        catch (DbUpdateException) when (added.Count > 0)
+        {
+            Detach(db, added, existing);
+            var stored = await db.Set<ContentImageVariant>().Where(v => v.ContentImageId == imageId).ToListAsync(CancellationToken.None);
+            if (added.Any(a => stored.All(s => s.Width != a.Width)))
+                throw;
+            var healed = false;
+            foreach (var row in stored)
+            {
+                if (lostPaths.TryGetValue(row.Id, out var lost) && row.StoredPath == lost
+                    && generated.FirstOrDefault(g => g.Width == row.Width) is { } fresh)
+                {
+                    (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+                    healed = true;
+                }
+            }
+            if (healed)
+            {
+                try
+                {
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    Detach(db, stored, []);
+                    throw;
+                }
+            }
+            var kept = stored.Select(s => s.StoredPath).ToHashSet(StringComparer.Ordinal);
+            generated.RemoveAll(g => kept.Contains(g.StoredPath));
+            await DeleteAsync(store, generated);
+            return stored;
+        }
+    }
+
+    private static void Detach(DbContext db, IEnumerable<ContentImageVariant> rows, IEnumerable<ContentImageVariant> existing)
+    {
+        foreach (var row in rows.Concat(existing))
+            db.Entry(row).State = EntityState.Detached;
+    }
+
+    private static async Task DeleteAsync(IAppKitFileStore store, List<GeneratedVariant> generated)
+    {
+        foreach (var variant in generated)
+            await store.DeleteAsync(variant.StoredPath, CancellationToken.None);
+        generated.Clear();
     }
 
     private static ContentImageVariant Row(string imageId, GeneratedVariant variant) =>

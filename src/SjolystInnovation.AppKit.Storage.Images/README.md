@@ -78,9 +78,25 @@ public class RecipeImage
 | `AddAppKitContentImages<TContext>` on `IServiceCollection` | Registers `IContentImageService` and the image store, with options from a configuration section or a callback. |
 | `MapAppKitContentImages<TContext>` | Maps the image endpoints. |
 
-The mapping keeps the columns, lengths, index, and cascading foreign key of the existing
-`ContentImages` schema, so a new migration for an app that already has `Width` and `Height` on
-`ContentImages` is empty. Your app keeps its own migrations.
+The mapping keeps the columns, lengths, and cascading foreign key of the existing `ContentImages`
+schema. Your app keeps its own migrations.
+
+`ContentImageVariants` has a unique index on `ContentImageId` and `Width`. It replaces the index on
+`ContentImageId` alone. An app that moves to this version adds a migration for it in the same pull
+request, because EF Core 9 and later refuse to migrate while the model has changes no migration
+covers. Rows that repeat an image and width make the index fail, so the migration deletes them first.
+On PostgreSQL, put this at the start of `Up`, before the index changes:
+
+```csharp
+migrationBuilder.Sql("""
+    DELETE FROM "ContentImageVariants" a
+    USING "ContentImageVariants" b
+    WHERE a."ContentImageId" = b."ContentImageId" AND a."Width" = b."Width" AND a."Id" > b."Id";
+    """);
+```
+
+The files of the deleted rows stay in the image directory. A kept row whose file is gone is written
+again on the next request that serves it.
 
 Every option binds from the section you pass. To set them in code instead, pass a callback, as in
 `AddAppKitContentImages<ApplicationDbContext>(o => o.Quality = 75)`. Widths in configuration replace
