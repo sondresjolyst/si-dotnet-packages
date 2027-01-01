@@ -76,6 +76,17 @@ public sealed class FailRenditionUpdate : DbCommandInterceptor
     }
 }
 
+/// <summary>Fails the second update of a rendition row, as a connection that drops after the first would.</summary>
+public sealed class FailSecondRenditionUpdate : DbCommandInterceptor
+{
+    private int _updates;
+
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+        command.CommandText.Contains(FailRenditionUpdate.Update, StringComparison.Ordinal) && Interlocked.Increment(ref _updates) == 2
+            ? throw new TimeoutException("The connection dropped.")
+            : ValueTask.FromResult(result);
+}
+
 /// <summary>Renditions that two app replicas write for the same image.</summary>
 public class VariantRaceTests
 {
@@ -248,6 +259,56 @@ public class VariantRaceTests
         foreach (var result in results)
             Assert.Equal(rows.Select(r => r.StoredPath).Order(), result.Select(r => r.StoredPath).Order());
         Assert.Equal(rows.Select(r => r.StoredPath).Append(storedPath).Order(), app.Files().Order());
+    }
+
+    [Fact]
+    public async Task A_heal_that_fails_partway_keeps_the_files_its_saved_rows_point_at()
+    {
+        var fail = new FailSecondRenditionUpdate();
+        await using var app = await TestApp.StartAsync(interceptor: fail);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None));
+        var lost = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync());
+        foreach (var file in lost)
+            await app.Store.DeleteAsync(file);
+        // A width without a row, as after a new width is added to the options, gets a new row in the same heal.
+        await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.StoredPath == lost[0]).ExecuteDeleteAsync());
+
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(
+            db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None, heal: true));
+
+        var written = await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => !lost.Contains(v.StoredPath)).Select(v => v.StoredPath).ToListAsync());
+        Assert.Equal(2, written.Count);
+        Assert.Equal(written.Append(storedPath).Order(), app.Files().Order());
+    }
+
+    [Fact]
+    public async Task A_heal_on_a_provider_without_SQL_rewrites_the_lost_rendition()
+    {
+        await using var app = await TestApp.StartAsync();
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await app.WithDbAsync(db => db.Set<ContentImage>().Where(i => i.Id == imageId).Select(i => i.StoredPath).SingleAsync());
+        var options = new DbContextOptionsBuilder<TestDbContext>().UseInMemoryDatabase($"images-{Guid.NewGuid():N}").Options;
+        await using (var seed = new TestDbContext(options))
+        {
+            seed.Add(new ContentImage { Id = imageId, FileName = "old.png", ContentType = "image/png", StoredPath = storedPath });
+            await seed.SaveChangesAsync();
+            await ContentImageService<TestDbContext>.EnsureVariantsAsync(seed, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None);
+        }
+        await using var db = new TestDbContext(options);
+        var lost = await db.Set<ContentImageVariant>().AsNoTracking().Select(v => v.StoredPath).FirstAsync();
+        await app.Store.DeleteAsync(lost);
+
+        var result = await ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None, heal: true);
+
+        Assert.False(app.Backfill.HealFailedRecently(imageId));
+        await using var check = new TestDbContext(options);
+        var rows = await check.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync();
+        Assert.DoesNotContain(lost, rows);
+        Assert.Equal(rows.Order(), result.Select(r => r.StoredPath).Order());
+        foreach (var path in rows)
+            Assert.True(await app.Store.ExistsAsync(path));
     }
 
     [Fact]

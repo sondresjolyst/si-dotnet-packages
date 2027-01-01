@@ -615,6 +615,13 @@ internal sealed class ContentImageService<TContext>(
     /// </summary>
     private static async Task RewriteAsync(DbContext db, ContentImageVariant row, GeneratedVariant fresh)
     {
+        if (!db.Database.IsRelational())
+        {
+            // Only one process can use a provider without SQL, so no other process can have changed the row.
+            (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+            await db.SaveChangesAsync(CancellationToken.None);
+            return;
+        }
         var (id, lost) = (row.Id, row.StoredPath);
         var updated = await db.Set<ContentImageVariant>()
             .Where(v => v.Id == id && v.StoredPath == lost)
