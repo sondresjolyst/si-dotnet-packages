@@ -551,13 +551,14 @@ internal sealed class ContentImageService<TContext>(
             var failed = !decoded;
             var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
             var rewrites = new List<(ContentImageVariant Row, GeneratedVariant Fresh)>();
+            var drops = new List<ContentImageVariant>();
             foreach (var row in missing)
             {
                 var fresh = generated.FirstOrDefault(g => g.Width == row.Width);
                 if (fresh is not null)
                     rewrites.Add((row, fresh));
                 else if (decoded && !result.Widths.Contains(row.Width))
-                    db.Remove(row);
+                    drops.Add(row);
                 else
                     failed = true;
             }
@@ -567,17 +568,27 @@ internal sealed class ContentImageService<TContext>(
             if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, lostPaths, generated) is { } stored)
                 return stored;
             generated.RemoveAll(g => rows.Any(r => r.StoredPath == g.StoredPath));
+            var overtaken = false;
             foreach (var (row, fresh) in rewrites)
             {
-                if (!await RewriteAsync(db, row, fresh))
-                    return await FindStoredAsync(db, store, imageId, generated);
-                generated.Remove(fresh);
+                if (await RewriteAsync(db, row, fresh))
+                    generated.Remove(fresh);
+                else
+                    overtaken = true;
             }
-            generated.Clear();
+            foreach (var row in drops)
+            {
+                if (!await DropAsync(db, row))
+                    overtaken = true;
+            }
             if (failed)
                 backfill.RememberHealFailure(imageId);
             else
                 backfill.ForgetHealFailure(imageId);
+            // Another instance changed a row first, so the stored rows serve, and its file stays.
+            if (overtaken)
+                return await FindStoredAsync(db, store, imageId, generated);
+            generated.Clear();
             return [.. existing.Where(r => db.Entry(r).State != EntityState.Detached), .. rows];
         }
 #pragma warning disable CA1031 // The original still serves. A failed backfill must not fail the request.
@@ -666,7 +677,7 @@ internal sealed class ContentImageService<TContext>(
     {
         if (!db.Database.IsRelational())
         {
-            // Only one process can use a provider without SQL, so no other instance can have changed the row.
+            // A provider without SQL has no conditional update, so the change tracker saves the row as read.
             (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
             await db.SaveChangesAsync(CancellationToken.None);
             return true;
@@ -675,13 +686,38 @@ internal sealed class ContentImageService<TContext>(
         var updated = await db.Set<ContentImageVariant>()
             .Where(v => v.Id == id && v.StoredPath == lost)
             .ExecuteUpdateAsync(u => u.SetProperty(v => v.StoredPath, fresh.StoredPath).SetProperty(v => v.SizeBytes, fresh.SizeBytes), CancellationToken.None);
-        if (updated == 0)
-            return false;
         var entry = db.Entry(row);
+        if (updated == 0)
+        {
+            // The row on record is another instance's now, so a later query reads it afresh.
+            entry.State = EntityState.Detached;
+            return false;
+        }
         entry.CurrentValues.SetValues(new { fresh.StoredPath, fresh.SizeBytes });
         entry.OriginalValues.SetValues(entry.CurrentValues);
         entry.State = EntityState.Unchanged;
         return true;
+    }
+
+    /// <summary>
+    /// Deletes a rendition whose file was gone and whose width is no longer made, unless another instance
+    /// changed the row since it was read. Returns whether the row went.
+    /// </summary>
+    private static async Task<bool> DropAsync(DbContext db, ContentImageVariant row)
+    {
+        if (!db.Database.IsRelational())
+        {
+            // A provider without SQL has no conditional delete, so the change tracker deletes the row as read.
+            db.Remove(row);
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        }
+        var (id, lost) = (row.Id, row.StoredPath);
+        var deleted = await db.Set<ContentImageVariant>()
+            .Where(v => v.Id == id && v.StoredPath == lost)
+            .ExecuteDeleteAsync(CancellationToken.None);
+        db.Entry(row).State = EntityState.Detached;
+        return deleted > 0;
     }
 
     private static void Detach(DbContext db, IEnumerable<ContentImageVariant> rows, IEnumerable<ContentImageVariant> existing)

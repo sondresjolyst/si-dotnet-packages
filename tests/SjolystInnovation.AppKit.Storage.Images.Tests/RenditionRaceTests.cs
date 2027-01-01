@@ -82,6 +82,128 @@ public sealed class FailSecondRenditionUpdate : DbCommandInterceptor
             : ValueTask.FromResult(result);
 }
 
+/// <summary>Gives the new rendition rows ids in width order, rising or falling, so the order of the inserts is known.</summary>
+public sealed class InsertInWidthOrder(bool falling) : SaveChangesInterceptor
+{
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        var db = eventData.Context!;
+        foreach (var entry in db.ChangeTracker.Entries<ContentImageVariant>().Where(e => e.State == EntityState.Added).ToList())
+        {
+            var variant = entry.Entity;
+            entry.State = EntityState.Detached;
+            variant.Id = (falling ? 9999 - variant.Width : variant.Width).ToString("D4", System.Globalization.CultureInfo.InvariantCulture).PadRight(32, '0');
+            db.Add(variant);
+        }
+        return ValueTask.FromResult(result);
+    }
+}
+
+/// <summary>
+/// Runs the first three rendition inserts of two contexts in lockstep. With the rows inserted in opposite
+/// width orders, the third inserts wait for each other and PostgreSQL ends one save to break the deadlock.
+/// The other save's commit then waits until the ended save has read the rows again, or for a few seconds.
+/// </summary>
+public sealed class DeadlockTwoInserts : DbCommandInterceptor, IDbTransactionInterceptor
+{
+    private const int Steps = 3;
+    private readonly Dictionary<DbContext, int> _inserts = [];
+    private readonly int[] _arrived = new int[Steps];
+    private readonly TaskCompletionSource[] _step = [.. Enumerable.Range(0, Steps).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+    private readonly TaskCompletionSource _readAgain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private DbContext? _ended;
+
+    public bool Deadlocked => Volatile.Read(ref _ended) is not null;
+
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        await LockstepAsync(command, eventData.Context!);
+        return result;
+    }
+
+    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        await LockstepAsync(command, eventData.Context!);
+        if (eventData.Context == Volatile.Read(ref _ended) && command.CommandText.Contains("FROM \"ContentImageVariants\"", StringComparison.Ordinal))
+            _readAgain.TrySetResult();
+        return result;
+    }
+
+    public override Task CommandFailedAsync(DbCommand command, CommandErrorEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (eventData.Exception is DbException { SqlState: "40P01" })
+            Interlocked.CompareExchange(ref _ended, eventData.Context, null);
+        return Task.CompletedTask;
+    }
+
+    public async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        var ended = Volatile.Read(ref _ended);
+        if (ended is not null && ended != eventData.Context)
+        {
+            try
+            {
+                await _readAgain.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                // The ended save tried again instead of reading, and its insert waits for this commit.
+            }
+        }
+        return result;
+    }
+
+    private async Task LockstepAsync(DbCommand command, DbContext db)
+    {
+        if (!command.CommandText.Contains("INSERT INTO \"ContentImageVariants\"", StringComparison.Ordinal))
+            return;
+        int step;
+        lock (_inserts)
+        {
+            step = _inserts.GetValueOrDefault(db);
+            _inserts[db] = step + 1;
+        }
+        if (step >= Steps)
+            return;
+        if (Interlocked.Increment(ref _arrived[step]) == 2)
+            _step[step].TrySetResult();
+        await _step[step].Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+}
+
+/// <summary>
+/// Before the first command that contains <paramref name="statement"/> and names one of <see cref="Lost"/>,
+/// points that row at <see cref="Winner"/>, as another instance that rewrote the row first would.
+/// </summary>
+public sealed class OvertakeFirst(string statement) : DbCommandInterceptor
+{
+    public const string Winner = "winner.webp";
+
+    public IReadOnlyCollection<string> Lost { get; set; } = [];
+
+    public string? Overtaken { get; private set; }
+
+    public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+    {
+        if (Overtaken is null && command.CommandText.Contains(statement, StringComparison.Ordinal)
+            && command.Parameters.Cast<DbParameter>().Select(p => p.Value as string).FirstOrDefault(v => v is not null && Lost.Contains(v)) is { } path)
+        {
+            Overtaken = path;
+            await using var side = command.Connection!.CreateCommand();
+            side.Transaction = command.Transaction;
+            side.CommandText = "UPDATE \"ContentImageVariants\" SET \"StoredPath\" = @winner WHERE \"StoredPath\" = @lost";
+            var winner = side.CreateParameter();
+            (winner.ParameterName, winner.Value) = ("@winner", Winner);
+            var old = side.CreateParameter();
+            (old.ParameterName, old.Value) = ("@lost", path);
+            side.Parameters.Add(winner);
+            side.Parameters.Add(old);
+            await side.ExecuteNonQueryAsync(cancellationToken);
+        }
+        return result;
+    }
+}
+
 /// <summary>Two instances of the app that save the renditions of one image at the very same moment, on PostgreSQL.</summary>
 public class RenditionRaceTests
 {
@@ -97,18 +219,21 @@ public class RenditionRaceTests
         app.WithDbAsync(db => db.Set<ContentImageVariant>().AsNoTracking().Where(v => v.ContentImageId == imageId).ToListAsync());
 
     [Fact]
-    public async Task Two_instances_saving_the_same_renditions_at_once_both_serve_the_stored_ones()
+    public async Task Two_instances_whose_saves_deadlock_both_serve_the_stored_renditions()
     {
         await using var pg = await PostgresDb.CreateAsync();
         await using var app = await TestApp.StartAsync(postgres: pg.ConnectionString);
         var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
         var storedPath = await StoredPathAsync(app, imageId);
-        var together = new StatementsTogether("INSERT INTO \"ContentImageVariants\"", 2);
-        await using var first = app.Open(together);
-        await using var second = app.Open(together);
+        var deadlock = new DeadlockTwoInserts();
+        TestDbContext Open(bool falling) => new(new DbContextOptionsBuilder<TestDbContext>()
+            .UseNpgsql(pg.ConnectionString, o => o.MaxBatchSize(1)).AddInterceptors(deadlock, new InsertInWidthOrder(falling)).Options);
+        await using var first = Open(falling: false);
+        await using var second = Open(falling: true);
 
         var results = await Task.WhenAll(new[] { first, second }.Select(db => EnsureAsync(app, db, imageId, storedPath, heal: false))).WaitAsync(Timeout);
 
+        Assert.True(deadlock.Deadlocked);
         var rows = await RowsAsync(app, imageId);
         Assert.Equal(4, rows.Count);
         foreach (var result in results)
@@ -155,6 +280,62 @@ public class RenditionRaceTests
         foreach (var result in results)
             Assert.Equal(rows.Select(r => r.StoredPath).Order(), result.Select(r => r.StoredPath).Order());
         Assert.Equal(rows.Select(r => r.StoredPath).Append(storedPath).Order(), app.Files().Order());
+    }
+
+    [Fact]
+    public async Task A_heal_that_another_instance_overtook_on_one_row_still_rewrites_the_others_and_counts_a_failed_width()
+    {
+        var overtake = new OvertakeFirst("UPDATE \"ContentImageVariants\"");
+        await using var app = await TestApp.StartAsync(flaky: true, interceptor: overtake);
+        var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
+        var storedPath = await StoredPathAsync(app, imageId);
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None));
+        var before = await RowsAsync(app, imageId);
+        var lost = before.Where(r => r.Width != 800).ToDictionary(r => r.StoredPath, r => r.Width);
+        foreach (var file in lost.Keys)
+            await app.Store.DeleteAsync(file);
+        await File.WriteAllBytesAsync(Path.Combine(app.Root, OvertakeFirst.Winner), [1]);
+        app.Flaky.Refuse = "384.webp";
+        overtake.Lost = lost.Keys;
+
+        var (result, seen) = await app.WithDbAsync(async db =>
+        {
+            var healed = await ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None, heal: true);
+            var width = lost[overtake.Overtaken!];
+            var tracked = await db.Set<ContentImageVariant>().SingleAsync(v => v.ContentImageId == imageId && v.Width == width);
+            return (healed, tracked.StoredPath);
+        });
+
+        Assert.Equal(OvertakeFirst.Winner, seen);
+        Assert.True(app.Backfill.HealFailedRecently(imageId));
+        var rows = await RowsAsync(app, imageId);
+        Assert.Equal(rows.Select(r => r.StoredPath).Order(), result.Select(r => r.StoredPath).Order());
+        var rewritten = Assert.Single(rows, r => r.Width != 384 && r.Width != 800 && r.StoredPath != OvertakeFirst.Winner);
+        Assert.DoesNotContain(rewritten.StoredPath, lost.Keys);
+        Assert.Contains(rows.Single(r => r.Width == 384).StoredPath, lost.Keys);
+        Assert.Equal(rows.Where(r => r.Width != 384).Select(r => r.StoredPath).Append(storedPath).Order(), app.Files().Order());
+    }
+
+    [Fact]
+    public async Task A_drop_of_a_width_no_longer_made_keeps_the_row_another_instance_rewrote_first()
+    {
+        var overtake = new OvertakeFirst("DELETE FROM \"ContentImageVariants\"");
+        await using var app = await TestApp.StartAsync(interceptor: overtake);
+        var image = await app.WithServiceAsync((images, _) => images.CreateAsync(new MemoryStream(TestImages.Png(1600, 900)), "photo.png", "u1"));
+        var dropped = await app.WithDbAsync(db => db.Set<ContentImageVariant>().SingleAsync(v => v.Width == 1366));
+        await app.Store.DeleteAsync(dropped.StoredPath);
+        await app.WithDbAsync(db => db.Set<ContentImageVariant>().Where(v => v.Id == dropped.Id).ExecuteUpdateAsync(u => u.SetProperty(v => v.Width, 1300)));
+        await File.WriteAllBytesAsync(Path.Combine(app.Root, OvertakeFirst.Winner), [1]);
+        overtake.Lost = [dropped.StoredPath];
+
+        await app.WithDbAsync(db => ContentImageService<TestDbContext>.EnsureVariantsAsync(
+            db, app.Processor, app.Backfill, app.Store, image.Id, image.StoredPath, CancellationToken.None, heal: true));
+
+        Assert.NotNull(overtake.Overtaken);
+        var rows = await RowsAsync(app, image.Id);
+        Assert.Equal(OvertakeFirst.Winner, rows.Single(r => r.Id == dropped.Id).StoredPath);
+        Assert.Equal([384, 640, 768, 1024, 1300, 1366, 1600], rows.Select(r => r.Width).Order());
+        Assert.Equal(rows.Select(r => r.StoredPath).Append(image.StoredPath).Order(), app.Files().Order());
     }
 
     [Fact]
@@ -222,7 +403,7 @@ public class RenditionRaceTests
     }
 
     [Fact]
-    public async Task A_heal_on_a_provider_without_SQL_rewrites_the_lost_rendition()
+    public async Task A_heal_on_a_provider_without_SQL_rewrites_a_lost_rendition_and_drops_one_no_longer_made()
     {
         await using var app = await TestApp.StartAsync();
         var imageId = await app.SeedAsync(TestImages.Png(800, 400), ".png", "image/png");
@@ -234,17 +415,27 @@ public class RenditionRaceTests
             await seed.SaveChangesAsync();
             await ContentImageService<TestDbContext>.EnsureVariantsAsync(seed, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None);
         }
+        List<string> lost;
+        await using (var change = new TestDbContext(options))
+        {
+            var rewritten = await change.Set<ContentImageVariant>().SingleAsync(v => v.Width == 384);
+            var dropped = await change.Set<ContentImageVariant>().SingleAsync(v => v.Width == 640);
+            lost = [rewritten.StoredPath, dropped.StoredPath];
+            foreach (var file in lost)
+                await app.Store.DeleteAsync(file);
+            dropped.Width = 700;
+            await change.SaveChangesAsync();
+        }
         await using var db = new TestDbContext(options);
-        var lost = await db.Set<ContentImageVariant>().AsNoTracking().Select(v => v.StoredPath).FirstAsync();
-        await app.Store.DeleteAsync(lost);
 
         var result = await ContentImageService<TestDbContext>.EnsureVariantsAsync(db, app.Processor, app.Backfill, app.Store, imageId, storedPath, CancellationToken.None, heal: true);
 
         Assert.False(app.Backfill.HealFailedRecently(imageId));
         await using var check = new TestDbContext(options);
-        var rows = await check.Set<ContentImageVariant>().Select(v => v.StoredPath).ToListAsync();
-        Assert.DoesNotContain(lost, rows);
-        Assert.Equal(rows.Order(), result.Select(r => r.StoredPath).Order());
-        Assert.All(rows, r => Assert.True(File.Exists(Path.Combine(app.Root, r))));
+        var rows = await check.Set<ContentImageVariant>().ToListAsync();
+        Assert.Equal([384, 640, 768, 800], rows.Select(r => r.Width).Order());
+        Assert.DoesNotContain(rows, r => lost.Contains(r.StoredPath));
+        Assert.Equal(rows.Select(r => r.StoredPath).Order(), result.Select(r => r.StoredPath).Order());
+        Assert.All(rows, r => Assert.True(File.Exists(Path.Combine(app.Root, r.StoredPath))));
     }
 }
