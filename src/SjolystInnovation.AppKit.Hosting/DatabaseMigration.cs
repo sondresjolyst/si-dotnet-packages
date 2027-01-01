@@ -37,7 +37,8 @@ public static partial class DatabaseMigrationExtensions
     /// <summary>
     /// Applies the pending migrations of <typeparamref name="TContext"/> in a new scope, unless
     /// <c>Database:AutoMigrate</c> is <c>false</c>. If the database cannot be reached, the check for
-    /// pending migrations is retried with a growing wait. A failing migration is not retried.
+    /// pending migrations is retried with a growing wait. A failing migration is not retried. On PostgreSQL,
+    /// instances that start together migrate one at a time.
     /// </summary>
     /// <param name="services">The app's root service provider, such as <c>app.Services</c>.</param>
     /// <param name="configuration">The configuration that holds <c>Database:AutoMigrate</c>. It defaults to <c>true</c>.</param>
@@ -73,6 +74,17 @@ public static partial class DatabaseMigrationExtensions
             return;
         }
 
+        await using var migrationLock = await MigrationLock.AcquireAsync(database, logger, cancellationToken);
+        if (migrationLock is not null)
+        {
+            pending = (await database.GetPendingMigrationsAsync(cancellationToken)).ToList();
+            if (pending.Count == 0)
+            {
+                Log.NonePending(logger);
+                return;
+            }
+        }
+
         var names = string.Join(", ", pending);
         Log.Applying(logger, pending.Count, names);
         var previousTimeout = database.GetCommandTimeout();
@@ -85,6 +97,81 @@ public static partial class DatabaseMigrationExtensions
         finally
         {
             database.SetCommandTimeout(previousTimeout);
+        }
+    }
+
+    /// <summary>
+    /// A PostgreSQL session advisory lock on a connection of its own, held while the migrations run, so
+    /// instances that start together migrate one at a time. The history table lock that Npgsql takes for
+    /// EF Core ends with each migration's transaction, see https://github.com/npgsql/efcore.pg/issues/4162.
+    /// </summary>
+    // This lock can go once Npgsql holds a session lock for migrations (npgsql/efcore.pg#4163) or EF Core reads the history again under its lock (dotnet/efcore#39868).
+    internal sealed class MigrationLock : IAsyncDisposable
+    {
+        private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+        // Next to the AppKit seed lock keys 0x4150_504B_4954_01xx (Auth) and 0x4150_504B_4954_02xx (SiteSettings).
+        internal const long Key = 0x4150_504B_4954_0301;
+
+        private readonly DbConnection _connection;
+        private readonly ILogger _logger;
+
+        private MigrationLock(DbConnection connection, ILogger logger)
+        {
+            _connection = connection;
+            _logger = logger;
+        }
+
+        /// <summary>
+        /// Waits for the lock with no deadline. Returns null on any other provider. Throws if the Npgsql
+        /// connection cannot be cloned, so the migrations never run without the lock.
+        /// </summary>
+        internal static async Task<MigrationLock?> AcquireAsync(DatabaseFacade database, ILogger logger, CancellationToken cancellationToken)
+        {
+            if (database.ProviderName != NpgsqlProvider)
+                return null;
+
+            // A clone keeps the password and callbacks of a data source, which the connection string can lack.
+            var connection = (DbConnection)((ICloneable)database.GetDbConnection()).Clone();
+            try
+            {
+                await connection.OpenAsync(cancellationToken);
+                Log.WaitingForLock(logger);
+                await ExecuteAsync(connection, $"SELECT pg_advisory_lock({Key})", cancellationToken);
+                Log.LockTaken(logger);
+                return new MigrationLock(connection, logger);
+            }
+            catch
+            {
+                await connection.DisposeAsync();
+                throw;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (await ExecuteAsync(_connection, $"SELECT pg_advisory_unlock({Key})", CancellationToken.None) is not true)
+                    Log.LockNotHeld(_logger);
+            }
+            catch (Exception ex)
+            {
+                // A failed release must not replace the exception of a failed migration.
+                Log.UnlockFailed(_logger, ex);
+            }
+            finally
+            {
+                await _connection.DisposeAsync();
+            }
+        }
+
+        private static async Task<object?> ExecuteAsync(DbConnection connection, string sql, CancellationToken cancellationToken)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.CommandTimeout = 0;
+            return await command.ExecuteScalarAsync(cancellationToken);
         }
     }
 
@@ -136,5 +223,17 @@ public static partial class DatabaseMigrationExtensions
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Database unreachable. Retry {Attempt} of {Retries} in {Delay}.")]
         public static partial void Retrying(ILogger logger, Exception exception, int attempt, int retries, TimeSpan delay);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Waiting for the migration lock.")]
+        public static partial void WaitingForLock(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Took the migration lock.")]
+        public static partial void LockTaken(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The migration lock was not held when it was released.")]
+        public static partial void LockNotHeld(ILogger logger);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Could not release the migration lock. Other instances wait until its session ends.")]
+        public static partial void UnlockFailed(ILogger logger, Exception exception);
     }
 }
