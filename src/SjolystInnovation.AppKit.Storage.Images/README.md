@@ -174,8 +174,10 @@ After a first write the next request tries once more. After a rewrite of lost re
 waits five minutes. The package remembers the last 1024 such images.
 
 The per-image lock and both memories hold within one process. With more than one replica, two
-processes can write renditions for the same image at the same time. See
-[issue 235](https://github.com/sondresjolyst/si-dotnet-packages/issues/235).
+processes can write renditions for the same image at the same time. The renditions saved first are
+kept, and the other process deletes its new files and serves those. For a new width the unique index
+on image and width decides which process is first. A lost rendition takes a new file only while its
+row still points at the lost one.
 
 ## Images
 
