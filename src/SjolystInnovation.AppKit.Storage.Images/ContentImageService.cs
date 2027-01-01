@@ -536,7 +536,7 @@ internal sealed class ContentImageService<TContext>(
                 }
                 rows.AddRange(generated.Select(g => Row(imageId, g)));
                 db.Set<ContentImageVariant>().AddRange(rows);
-                return await SaveOrFindStoredAsync(db, store, imageId, rows, existing, [], generated) ?? rows;
+                return await SaveOrFindStoredAsync(db, store, imageId, rows, existing, [], [], generated) ?? rows;
             }
 
             if (result.Undecodable)
@@ -550,6 +550,7 @@ internal sealed class ContentImageService<TContext>(
             var decoded = result.Widths.Count > 0;
             var failed = !decoded;
             var rewrites = new List<Rewrite>();
+            var drops = new List<Drop>();
             var dropped = new HashSet<int>();
             foreach (var row in missing)
             {
@@ -558,7 +559,7 @@ internal sealed class ContentImageService<TContext>(
                     rewrites.Add(new Rewrite(row.Id, row.StoredPath, fresh));
                 else if (decoded && !result.Widths.Contains(row.Width))
                 {
-                    db.Remove(row);
+                    drops.Add(new Drop(row.Id, row.StoredPath));
                     dropped.Add(row.Width);
                 }
                 else
@@ -567,17 +568,16 @@ internal sealed class ContentImageService<TContext>(
             // A width the plan makes that had no row gets one.
             rows.AddRange(generated.Where(g => existing.All(r => r.Width != g.Width)).Select(g => Row(imageId, g)));
             db.Set<ContentImageVariant>().AddRange(rows);
-            if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, rewrites, generated) is { } stored)
+            if (await SaveOrFindStoredAsync(db, store, imageId, rows, existing, rewrites, drops, generated) is { } stored)
             {
                 var lostPaths = missing.ToDictionary(m => m.Id, m => m.StoredPath, StringComparer.Ordinal);
-                var kept = stored.Where(s => !dropped.Contains(s.Width)).ToList();
-                var incomplete = only!.Any(w => !dropped.Contains(w) && kept.All(s => s.Width != w))
-                    || kept.Any(s => lostPaths.TryGetValue(s.Id, out var lost) && s.StoredPath == lost);
+                var incomplete = only!.Any(w => !dropped.Contains(w) && stored.All(s => s.Width != w))
+                    || stored.Any(s => lostPaths.TryGetValue(s.Id, out var lost) && s.StoredPath == lost);
                 if (incomplete)
                     backfill.RememberHealFailure(imageId);
                 else
                     backfill.ForgetHealFailure(imageId);
-                return kept;
+                return stored;
             }
             generated.Clear();
             if (failed)
@@ -603,16 +603,16 @@ internal sealed class ContentImageService<TContext>(
     }
 
     /// <summary>
-    /// Saves the added and removed renditions, then points each lost rendition in <paramref name="rewrites"/> at
-    /// the file written here for its width. When the save fails and renditions at every added width are stored
-    /// by then, or a lost rendition no longer points at its lost file, another instance wrote them at the same
-    /// time, or a retry of this save found its own rows. The stored renditions are returned then, and the files
-    /// written here that no stored row references are deleted. Returns null when every write went through. Any
-    /// other failure is thrown.
+    /// Saves the added renditions, then points each lost rendition in <paramref name="rewrites"/> at the file
+    /// written here for its width and deletes each one in <paramref name="drops"/>. When the save fails and
+    /// renditions at every added width are stored by then, or a lost rendition no longer points at its lost
+    /// file, another instance wrote them at the same time, or a retry of this save found its own rows. The
+    /// stored renditions are returned then, and the files written here that no stored row references are
+    /// deleted. Returns null when every write went through. Any other failure is thrown.
     /// </summary>
     private static async Task<List<ContentImageVariant>?> SaveOrFindStoredAsync(
         DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> added, List<ContentImageVariant> existing,
-        List<Rewrite> rewrites, List<GeneratedVariant> generated)
+        List<Rewrite> rewrites, List<Drop> drops, List<GeneratedVariant> generated)
     {
         List<ContentImageVariant> stored;
         try
@@ -625,34 +625,44 @@ internal sealed class ContentImageService<TContext>(
             stored = await StoredVariantsAsync(db, imageId);
             if (added.Any(a => stored.All(s => s.Width != a.Width)))
                 throw;
-            return await RewriteStoredAsync(db, store, imageId, stored, rewrites, generated);
+            return await RewriteStoredAsync(db, store, imageId, stored, rewrites, drops, generated);
         }
         // The saved rows keep their files even when a rewrite below fails.
         generated.RemoveAll(g => added.Any(a => a.StoredPath == g.StoredPath));
         var overtaken = false;
         foreach (var rewrite in rewrites)
             overtaken |= !await RewriteAsync(db, existing.Single(r => r.Id == rewrite.Id), rewrite, generated);
+        foreach (var drop in drops)
+            overtaken |= !await DropAsync(db, existing.Single(r => r.Id == drop.Id), drop);
         if (!overtaken)
             return null;
         Detach(db, added, existing);
         stored = await StoredVariantsAsync(db, imageId);
-        return await RewriteStoredAsync(db, store, imageId, stored, rewrites, generated);
+        return await RewriteStoredAsync(db, store, imageId, stored, rewrites, drops, generated);
     }
 
     /// <summary>
-    /// Points each stored rendition that still has its lost file at the file written here, deletes the files
-    /// written here that no stored row references, and returns the stored renditions.
+    /// Points each stored rendition that still has its lost file at the file written here, or deletes it when
+    /// its width is no longer made, deletes the files written here that no stored row references, and returns
+    /// the stored renditions.
     /// </summary>
     private static async Task<List<ContentImageVariant>> RewriteStoredAsync(
-        DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> stored, List<Rewrite> rewrites, List<GeneratedVariant> generated)
+        DbContext db, IAppKitFileStore store, string imageId, List<ContentImageVariant> stored, List<Rewrite> rewrites, List<Drop> drops,
+        List<GeneratedVariant> generated)
     {
         var overtaken = false;
+        var deleted = false;
         foreach (var row in stored)
         {
             if (rewrites.FirstOrDefault(r => r.Id == row.Id && r.LostPath == row.StoredPath) is { } rewrite)
                 overtaken |= !await RewriteAsync(db, row, rewrite, generated);
+            else if (drops.FirstOrDefault(d => d.Id == row.Id && d.LostPath == row.StoredPath) is { } drop)
+            {
+                deleted = true;
+                overtaken |= !await DropAsync(db, row, drop);
+            }
         }
-        if (overtaken)
+        if (overtaken || deleted)
         {
             Detach(db, stored, []);
             stored = await StoredVariantsAsync(db, imageId);
@@ -671,6 +681,14 @@ internal sealed class ContentImageService<TContext>(
     private static async Task<bool> RewriteAsync(DbContext db, ContentImageVariant row, Rewrite rewrite, List<GeneratedVariant> generated)
     {
         var (id, lost, fresh) = (rewrite.Id, rewrite.LostPath, rewrite.Fresh);
+        if (!db.Database.IsRelational())
+        {
+            // A provider without SQL has no conditional update, so the change tracker saves the row as read.
+            (row.StoredPath, row.SizeBytes) = (fresh.StoredPath, fresh.SizeBytes);
+            await db.SaveChangesAsync(CancellationToken.None);
+            generated.Remove(fresh);
+            return true;
+        }
         var updated = await db.Set<ContentImageVariant>()
             .Where(v => v.Id == id && v.StoredPath == lost)
             .ExecuteUpdateAsync(u => u.SetProperty(v => v.StoredPath, fresh.StoredPath).SetProperty(v => v.SizeBytes, fresh.SizeBytes), CancellationToken.None);
@@ -681,6 +699,27 @@ internal sealed class ContentImageService<TContext>(
         entry.CurrentValues.SetValues(new { fresh.StoredPath, fresh.SizeBytes });
         entry.OriginalValues.SetValues(entry.CurrentValues);
         return true;
+    }
+
+    /// <summary>
+    /// Deletes <paramref name="row"/>, a lost rendition whose width is no longer made, only while its row still
+    /// points at the lost file. Returns false when another instance changed or deleted the row first.
+    /// </summary>
+    private static async Task<bool> DropAsync(DbContext db, ContentImageVariant row, Drop drop)
+    {
+        if (!db.Database.IsRelational())
+        {
+            // A provider without SQL has no conditional delete, so the change tracker deletes the row as read.
+            db.Remove(row);
+            await db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        }
+        var (id, lost) = (drop.Id, drop.LostPath);
+        var deleted = await db.Set<ContentImageVariant>()
+            .Where(v => v.Id == id && v.StoredPath == lost)
+            .ExecuteDeleteAsync(CancellationToken.None);
+        db.Entry(row).State = EntityState.Detached;
+        return deleted > 0;
     }
 
     private static async Task SaveVariantsAsync(DbContext db)
@@ -705,6 +744,9 @@ internal sealed class ContentImageService<TContext>(
 
     /// <summary>A rendition whose file is gone, by row id and lost path, and the file written here for its width.</summary>
     private sealed record Rewrite(string Id, string LostPath, GeneratedVariant Fresh);
+
+    /// <summary>A rendition whose file is gone and whose width is no longer made, by row id and lost path.</summary>
+    private sealed record Drop(string Id, string LostPath);
 
     private static void Detach(DbContext db, IEnumerable<ContentImageVariant> rows, IEnumerable<ContentImageVariant> existing)
     {
