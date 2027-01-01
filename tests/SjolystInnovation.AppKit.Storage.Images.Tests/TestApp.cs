@@ -164,6 +164,7 @@ public sealed class TestApp : IAsyncDisposable
 {
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private string? _file;
+    private string? _postgres;
     private IHost _host = default!;
 
     public string Root { get; } = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}");
@@ -182,7 +183,7 @@ public sealed class TestApp : IAsyncDisposable
     public static async Task<TestApp> StartAsync(Action<AppKitContentImagesEndpointOptions>? endpoints = null, Dictionary<string, string?>? storage = null, bool file = false,
         string? postgres = null, IInterceptor? interceptor = null, bool retryOnFailure = false, bool flaky = false)
     {
-        var app = new TestApp();
+        var app = new TestApp { _postgres = postgres };
         if (file)
             app._file = Path.Combine(Path.GetTempPath(), $"appkit-images-{Guid.NewGuid():N}.db");
         else if (postgres is null)
@@ -257,6 +258,22 @@ public sealed class TestApp : IAsyncDisposable
     internal ImageProcessor Processor => Services.GetRequiredService<ImageProcessor>();
 
     internal VariantBackfill Backfill => Services.GetRequiredService<VariantBackfill>();
+
+    /// <summary>
+    /// Opens a context of its own on the app's database file or PostgreSQL database, as another instance of
+    /// the app would. Not for the in-memory database.
+    /// </summary>
+    public TestDbContext Open(params IInterceptor[] interceptors)
+    {
+        var options = new DbContextOptionsBuilder<TestDbContext>();
+        if (_postgres is not null)
+            options.UseNpgsql(_postgres);
+        else if (_file is not null)
+            options.UseSqlite($"Data Source={_file};Pooling=False");
+        else
+            throw new InvalidOperationException("Start the app with a database file or PostgreSQL.");
+        return new TestDbContext(options.AddInterceptors(interceptors).Options);
+    }
 
     public string[] Files() => Directory.Exists(Root) ? Directory.GetFiles(Root).Select(f => Path.GetFileName(f)).ToArray() : [];
 

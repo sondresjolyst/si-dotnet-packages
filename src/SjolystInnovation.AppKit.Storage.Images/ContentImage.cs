@@ -63,8 +63,10 @@ public static class ContentImagesModelBuilderExtensions
 {
     /// <summary>
     /// Maps <see cref="ContentImage"/> to the <c>ContentImages</c> table and <see cref="ContentImageVariant"/>
-    /// to <c>ContentImageVariants</c>, with the same columns, lengths, index, and cascading foreign key
-    /// the apps already have. Your app keeps its own migrations.
+    /// to <c>ContentImageVariants</c>, with the same columns, lengths, and cascading foreign key the apps
+    /// already have. <c>ContentImageVariants</c> has a unique index on <c>ContentImageId</c> and <c>Width</c>,
+    /// which replaces the index on <c>ContentImageId</c> alone. Your app keeps its own migrations. The
+    /// migration that adds this index must first delete the rows that repeat an image and width.
     /// </summary>
     /// <param name="modelBuilder">The model builder of your app's <c>DbContext</c>.</param>
     /// <returns>The model builder.</returns>
@@ -88,6 +90,7 @@ public static class ContentImagesModelBuilderExtensions
             e.Property(v => v.Id).HasMaxLength(32);
             e.Property(v => v.ContentImageId).IsRequired().HasMaxLength(32);
             e.Property(v => v.StoredPath).IsRequired().HasMaxLength(400);
+            e.HasIndex(v => new { v.ContentImageId, v.Width }).IsUnique();
             e.HasOne(v => v.ContentImage)
                 .WithMany(i => i.Variants)
                 .HasForeignKey(v => v.ContentImageId)
