@@ -2,7 +2,7 @@
   <PropertyGroup>
     <PackageId>SjolystInnovation.AppKit.Storage.Images</PackageId>
     <!-- x-release-please-start-version -->
-    <Version>3.0.1</Version>
+    <Version>3.0.2</Version>
     <!-- x-release-please-end -->
     <PackageValidationBaselineVersion>2.1.0</PackageValidationBaselineVersion>
     <Description>Content images for ASP.NET Core apps, with resized WebP renditions, EXIF orientation, recorded dimensions, cache-friendly serving, and cleanup of unreferenced images.</Description>
