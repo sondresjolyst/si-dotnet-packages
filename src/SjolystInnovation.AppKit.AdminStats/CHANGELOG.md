@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.AdminStats-v2.0.1...SjolystInnovation.AppKit.AdminStats-v2.0.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **admin-stats:** store daily snapshots under a PostgreSQL advisory lock so instances take turns ([#285](https://github.com/sondresjolyst/si-dotnet-packages/issues/285)) ([90111f3](https://github.com/sondresjolyst/si-dotnet-packages/commit/90111f3321912dae18b6557699e64c5d900300d7))
+
 ## [2.0.1](https://github.com/sondresjolyst/si-dotnet-packages/compare/SjolystInnovation.AppKit.AdminStats-v2.0.0...SjolystInnovation.AppKit.AdminStats-v2.0.1) (2026-12-12)
 
 
