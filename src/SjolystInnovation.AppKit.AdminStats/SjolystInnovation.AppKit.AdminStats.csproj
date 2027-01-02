@@ -2,7 +2,7 @@
   <PropertyGroup>
     <PackageId>SjolystInnovation.AppKit.AdminStats</PackageId>
     <!-- x-release-please-start-version -->
-    <Version>2.0.1</Version>
+    <Version>2.0.2</Version>
     <!-- x-release-please-end -->
     <PackageValidationBaselineVersion>2.0.1</PackageValidationBaselineVersion>
     <Description>Daily admin statistics for ASP.NET Core apps: one frozen row of counts per completed UTC day in your app's own snapshot table, missed days rebuilt from a past-day sampler, idempotent inserts, and a history endpoint that adds today's live counts.</Description>
