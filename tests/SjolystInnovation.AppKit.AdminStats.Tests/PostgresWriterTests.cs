@@ -18,6 +18,14 @@ public class PostgresWriterTests
 {
     private const long LockKey = AppKitDailyStats<TestDbContext, DailyStatSnapshot>.LockKey;
 
+    // A lock that is never released fails the test instead of stalling the run.
+    private static CancellationTokenSource Bound()
+    {
+        var bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        bound.CancelAfter(TimeSpan.FromSeconds(30));
+        return bound;
+    }
+
     private static AppKitDailyStats<TestDbContext, DailyStatSnapshot> LiveOnly() =>
         new(Options.Create(new AppKitDailyStatsOptions<TestDbContext, DailyStatSnapshot> { LiveSampler = GargeSamplers.LiveAsync }), new FakeTimeProvider(Now));
 
@@ -25,6 +33,7 @@ public class PostgresWriterTests
     public async Task Two_instances_that_store_the_same_day_write_one_row_and_log_no_error()
     {
         await using var database = await PostgresDb.CreateAsync();
+        using var bound = Bound();
         using var logs = new FakeLoggerProvider();
         using var loggerFactory = LoggerFactory.Create(b => b.AddProvider(logs));
         // Pooled like the apps, so a lock that outlives the write stays visible on an idle connection.
@@ -62,8 +71,8 @@ public class PostgresWriterTests
         await using var first = NewContext();
         await using var second = NewContext();
         var results = await Task.WhenAll(
-            Task.Run(() => stats.FreezeMissingDaysAsync(first)),
-            Task.Run(() => stats.FreezeMissingDaysAsync(second)));
+            Task.Run(() => stats.FreezeMissingDaysAsync(first, bound.Token)),
+            Task.Run(() => stats.FreezeMissingDaysAsync(second, bound.Token)));
 
         Assert.Equal(1, results.Sum());
         await using var check = NewContext();
@@ -80,6 +89,7 @@ public class PostgresWriterTests
     public async Task A_writer_waits_for_the_lock_longer_than_the_command_timeout()
     {
         await using var database = await PostgresDb.CreateAsync();
+        using var bound = Bound();
         var shortTimeout = new NpgsqlConnectionStringBuilder(database.ConnectionString) { CommandTimeout = 2 }.ConnectionString;
         TestDbContext NewContext() => new(new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(shortTimeout).Options);
         await using (var setup = NewContext())
@@ -95,7 +105,7 @@ public class PostgresWriterTests
             await take.ExecuteScalarAsync();
 
         await using var writer = NewContext();
-        var run = Task.Run(() => LiveOnly().FreezeMissingDaysAsync(writer));
+        var run = Task.Run(() => LiveOnly().FreezeMissingDaysAsync(writer, bound.Token));
 
         await Task.Delay(TimeSpan.FromSeconds(4));
         Assert.False(run.IsCompleted);
@@ -111,6 +121,7 @@ public class PostgresWriterTests
     public async Task A_retried_attempt_leaves_no_rows_of_the_failed_attempt_behind()
     {
         await using var database = await PostgresDb.CreateAsync();
+        using var bound = Bound();
         using var logs = new FakeLoggerProvider();
         using var loggerFactory = LoggerFactory.Create(b => b.AddProvider(logs));
         var failOnce = new FailFirstSave();
@@ -128,7 +139,7 @@ public class PostgresWriterTests
         failOnce.Armed = true;
 
         await using var writer = NewContext();
-        Assert.Equal(1, await LiveOnly().FreezeMissingDaysAsync(writer));
+        Assert.Equal(1, await LiveOnly().FreezeMissingDaysAsync(writer, bound.Token));
 
         Assert.False(failOnce.Armed);
         Assert.Single(writer.ChangeTracker.Entries<DailyStatSnapshot>());
