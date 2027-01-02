@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -114,6 +115,11 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     where TContext : DbContext
     where TSnapshot : class, IAppKitDailyStat
 {
+    private const string NpgsqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+    // Next to the AppKit keys 0x4150_504B_4954_01xx (Auth), _02xx (SiteSettings) and _03xx (Hosting).
+    internal const long LockKey = 0x4150_504B_4954_0401;
+
     private readonly AppKitDailyStatsOptions<TContext, TSnapshot> _options;
     private readonly TimeProvider _time;
 
@@ -136,8 +142,9 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     /// </summary>
     /// <remarks>
     /// The method saves <paramref name="db"/>, so pass a context without other pending changes and without an
-    /// open transaction. A duplicate day fails its insert, which aborts an open transaction in PostgreSQL. The
-    /// hosted service uses a scope of its own.
+    /// open transaction. On PostgreSQL the call takes the advisory lock <c>0x4150_504B_4954_0401</c> in a
+    /// transaction of its own, so writers on several instances take turns and the later one finds the day
+    /// stored. The hosted service uses a scope of its own.
     /// </remarks>
     /// <param name="db">The context to read and save.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -145,6 +152,23 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     public async Task<int> FreezeMissingDaysAsync(TContext db, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.ProviderName != NpgsqlProvider)
+            return await FreezeAsync(db, cancellationToken);
+        return await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockAsync(db, ct);
+            var added = await FreezeAsync(db, ct);
+            await transaction.CommitAsync(ct);
+            return added;
+        }, cancellationToken);
+    }
+
+    private static Task<int> LockAsync(TContext db, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({LockKey})", cancellationToken);
+
+    private async Task<int> FreezeAsync(TContext db, CancellationToken cancellationToken)
+    {
         var yesterday = Today.AddDays(-1);
         var last = await db.Set<TSnapshot>().MaxAsync(s => (DateOnly?)s.Date, cancellationToken);
 
@@ -212,8 +236,9 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     private Task<TSnapshot> Live(TContext db, CancellationToken cancellationToken) =>
         (_options.LiveSampler ?? throw new InvalidOperationException("AddAppKitDailyStats needs a LiveSampler."))(db, cancellationToken);
 
-    // Two writers can store the same day at once: the hosted service on two replicas, or an app that also
-    // freezes days on a request. The unique index on Date stops the second one, which then skips that day.
+    // Without the PostgreSQL lock, two writers can store the same day at once, such as an instance that runs
+    // an older version during a rolling update. The unique index on Date stops the second one, which then
+    // skips that day.
     private static async Task<int> InsertAsync(TContext db, List<TSnapshot> rows, CancellationToken cancellationToken)
     {
         var set = db.Set<TSnapshot>();

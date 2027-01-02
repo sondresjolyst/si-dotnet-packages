@@ -124,11 +124,13 @@ If a run fails, the service logs the error and tries again after one minute, the
 each time, up to `Interval`.
 
 Two writers can store the same day at once, such as two replicas, or your own code that calls
-`AppKitDailyStats<TContext, TSnapshot>.FreezeMissingDaysAsync`. The unique index on `Date` stops the
-second writer, which skips that day instead of failing. `FreezeMissingDaysAsync` saves the context you
-pass, so pass one without other pending changes and without an open transaction. A duplicate day
-fails its insert, and in PostgreSQL that aborts the open transaction. The hosted service uses a scope
-of its own.
+`AppKitDailyStats<TContext, TSnapshot>.FreezeMissingDaysAsync`. On PostgreSQL each writer takes the
+advisory lock `0x4150_504B_4954_0401` in a transaction, so the writers take turns and the later one
+finds the day stored. Do not use that key for anything else. A writer waits for the lock up to the
+command timeout of its context. On other providers, the unique index on `Date` stops the second
+writer, which skips that day instead of failing. `FreezeMissingDaysAsync` saves the context you pass,
+so pass one without other pending changes and without an open transaction. The hosted service uses a
+scope of its own.
 
 ## Endpoint
 
