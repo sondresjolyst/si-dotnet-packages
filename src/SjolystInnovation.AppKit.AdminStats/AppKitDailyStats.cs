@@ -120,6 +120,8 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     // Next to the AppKit keys 0x4150_504B_4954_01xx (Auth), _02xx (SiteSettings) and _03xx (Hosting).
     internal const long LockKey = 0x4150_504B_4954_0401;
 
+    internal static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(500);
+
     private readonly AppKitDailyStatsOptions<TContext, TSnapshot> _options;
     private readonly TimeProvider _time;
 
@@ -141,10 +143,12 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     /// never changed. A day that another writer stores at the same time is skipped, not an error.
     /// </summary>
     /// <remarks>
-    /// The method saves <paramref name="db"/>, so pass a context without other pending changes and without an
-    /// open transaction. On PostgreSQL the call takes the advisory lock <c>0x4150_504B_4954_0401</c> in a
-    /// transaction of its own, so writers on several instances take turns and the later one finds the day
-    /// stored. The hosted service uses a scope of its own.
+    /// The method saves <paramref name="db"/>, so pass a context without other pending changes. On PostgreSQL
+    /// the call takes the advisory lock <c>0x4150_504B_4954_0401</c> in a transaction of its own, so writers
+    /// on several instances take turns and the later one finds the day stored. It waits for the lock with no
+    /// deadline until <paramref name="cancellationToken"/> is cancelled. It throws
+    /// <see cref="InvalidOperationException"/> when <paramref name="db"/> already has an open transaction,
+    /// because the lock would then last until that transaction ends. The hosted service uses a scope of its own.
     /// </remarks>
     /// <param name="db">The context to read and save.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -153,21 +157,35 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
     {
         ArgumentNullException.ThrowIfNull(db);
         if (db.Database.ProviderName != NpgsqlProvider)
-            return await FreezeAsync(db, cancellationToken);
+            return await FreezeAsync(db, [], cancellationToken);
         return await db.Database.CreateExecutionStrategy().ExecuteAsync(async ct =>
         {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockAsync(db, ct);
-            var added = await FreezeAsync(db, ct);
-            await transaction.CommitAsync(ct);
-            return added;
+            var rows = new List<TSnapshot>();
+            try
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                await LockAsync(db, ct);
+                var added = await FreezeAsync(db, rows, ct);
+                await transaction.CommitAsync(ct);
+                return added;
+            }
+            catch
+            {
+                Detach(db, rows);
+                throw;
+            }
         }, cancellationToken);
     }
 
-    private static Task<int> LockAsync(TContext db, CancellationToken cancellationToken) =>
-        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({LockKey})", cancellationToken);
+    // Polls instead of a blocking lock, so a long backfill on another instance never runs into the command
+    // timeout. Between polls the ReadCommitted transaction holds no snapshot.
+    private static async Task LockAsync(TContext db, CancellationToken cancellationToken)
+    {
+        while (!await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock({LockKey}) AS \"Value\"").SingleAsync(cancellationToken))
+            await Task.Delay(LockPollInterval, cancellationToken);
+    }
 
-    private async Task<int> FreezeAsync(TContext db, CancellationToken cancellationToken)
+    private async Task<int> FreezeAsync(TContext db, List<TSnapshot> rows, CancellationToken cancellationToken)
     {
         var yesterday = Today.AddDays(-1);
         var last = await db.Set<TSnapshot>().MaxAsync(s => (DateOnly?)s.Date, cancellationToken);
@@ -194,7 +212,6 @@ public sealed class AppKitDailyStats<TContext, TSnapshot>
         if (start > yesterday)
             return 0;
 
-        var rows = new List<TSnapshot>();
         for (var day = start; day <= yesterday; day = day.AddDays(1))
         {
             var row = _options.AsOfSampler is { } asOf
